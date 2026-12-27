@@ -1800,8 +1800,9 @@ Definition own_store_data (s_loc : loc) (γs : store_names) (γh : history_names
     the pool's item sets, the registry authority at exactly [ss_bind] with
     its persistent binding witnesses, and the delete-set authority at [ds]
     with the tombstone clause (no live character of the pool has a
-    ghost-deleted id; tombstoning only strengthens it). The delete set's coherence with
-    the doc model, which mentions the model, is [own_replica_history]'s. *)
+    ghost-deleted id; tombstoning only strengthens it). The delete set's
+    coherence with the doc model, which mentions the model, is
+    [own_replica_history]'s. *)
 Definition own_store_core (s_loc : loc) (γs : store_names) (q : Qp)
     (state : store_state) (ds : gset YjsId) : iProp Σ :=
   "Hstate" ∷ own_store_state s_loc q state ∗
@@ -1821,9 +1822,10 @@ Definition own_store_core (s_loc : loc) (γs : store_names) (q : Qp)
     [c] sits below the clock field, which [Integrate] breaks until the
     caller bumps the field), the accepted set with its no-loss coherence,
     the certificate of the two buffers, the waiting structs and the waiting
-    deletions ([is_update_certified], issue #133), and the delete set's coherence with the document
-    and the waiting deletions ([delete_set_coh]). What the redesigned lock
-    invariant will hold beside [own_store_core] (issue #219). *)
+    deletions ([is_update_certified], issue #133), and the delete set's
+    coherence with the document and the waiting deletions
+    ([delete_set_coh]). What the redesigned lock invariant will hold beside
+    [own_store_core] (issue #219). *)
 Definition own_replica_history (γs : store_names) (γh : history_names)
     (c : ClientId) (h : list Ev) (m : DocModel)
     (state : store_state) (ds : gset YjsId) : iProp Σ :=
@@ -2922,9 +2924,8 @@ Proof.
     { iPureIntro. split; [| by left; word].
       move=> parent' tm' x Hlk. rewrite lookup_empty // in Hlk. }
     iSplitR.
-    { by rewrite /is_pending_certified /=. }
-    iSplitR.
-    { rewrite /delete_batch_ids /=. iApply is_delete_set_certified_empty. }
+    { rewrite /is_update_certified. iSplitR; first by rewrite /is_pending_certified /=.
+      rewrite /delete_batch_ids /=. iApply is_delete_set_certified_empty. }
     iPureIntro. split_and!.
     - move=> typedInput Hin. by apply elem_of_nil in Hin.
     - move=> typedInput Hin. by apply elem_of_nil in Hin.

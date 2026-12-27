@@ -1169,7 +1169,7 @@ Definition pool_next_clock (p : pool) (c n : nat) : Prop :=
 
 (** Per-char op expansion of a wire batch (issue #28 U7c), lifted here from
     [store/GetNode] (which had defined it downstream). The pending-buffer
-    certificate [Hpendcert] must be stated PER-CHAR
+    certificate [Hbuffercert] must be stated PER-CHAR
     ([is_pending_certified (expand_inputs pend)]): the ghost op history holds
     one certificate per character, so a multi-char wire item's head-id op is
     not itself in the log, only its per-char ops are. The bulk of the
