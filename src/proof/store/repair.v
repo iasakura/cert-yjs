@@ -1024,7 +1024,7 @@ Qed.
     origin [if]s are skipped, and the parent branch registers a fresh empty
     type through [getOrCreateYType]'s miss path; the item comes back linked
     to null/null under the fresh type [q]. A second spec of [store.repair]
-    ([transaction/applyUpdate]'s unbound-parent branch,
+    ([transaction/integrateStructs]' unbound-parent branch,
     [wp_Transaction__integrateDecoded_unbound], uses it): it cannot be
     derived from [wp_store__repair_state], whose [pool_repair_parent] premise
     requires the wire parent name to be bound already, while here [nm] is

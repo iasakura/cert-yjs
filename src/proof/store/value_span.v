@@ -51,13 +51,13 @@ Local Notation DocModel := (gmap TId (list (YjsItem A))).
 (* ===== definitions ======================================================== *)
 
 (* ===== wire-level drain (issue #40 x issue #28 U7c) =======================
-   The Go [applyUpdate] loop drains WIRE items (whole [updateItem] structs),
+   The Go [integrateStructs] loop drains WIRE items (whole [updateItem] structs),
    integrating each ready one as ONE run cell -- a whole [expand_input] chunk of
    [integrate_all]. [wire_pass] / [wire_drain] mirror the per-char [pending_pass]
    / [pending_drain] ([network_model]) but step by [integrate_all] over a
    wire item's ops, so the drain loop refines them 1:1. The bridge to the
    per-char model (for the certificate [ValidReplay]) is
-   [WireReplay_to_PendingReplay] in [store/applyUpdate]: it turns a [WireReplay]
+   [WireReplay_to_PendingReplay] in [transaction/integrateStructs]: it turns a [WireReplay]
    into a [PendingReplay] of the [expand_inputs], re-deriving each chunk's
    freshness from head-freshness via [delivered_clock_bound]. Reuses
    [pending_keep] / [doc_model_has] / [input_ready] (a wire item's readiness is its
@@ -142,7 +142,7 @@ Qed.
 
     Used as: the pure model a public spec speaks about ([own_delete_ids],
     [codec_spec], [wp_Doc__ApplySyncUpdate]) and the currency of
-    [wp_store__applyDeleteSpans]'s coverage report. *)
+    [wp_Transaction__applyDeleteSpans_state]'s coverage report. *)
 Definition delete_span_ids (sp : delete_span) : gset YjsId :=
   range_ids sp.(delete_span_client) sp.(delete_span_start) sp.(delete_span_length).
 
@@ -182,6 +182,14 @@ Proof.
   exists (delete_span_ids sp). split; last exact Hi.
   apply list_elem_of_fmap. exists sp. split; [done | exact (Hsub sp Hsp)].
 Qed.
+
+Lemma delete_batch_ids_app (l1 l2 : list delete_span) :
+  delete_batch_ids (l1 ++ l2) = delete_batch_ids l1 ∪ delete_batch_ids l2.
+Proof. rewrite /delete_batch_ids fmap_app union_list_app_L //. Qed.
+
+Lemma delete_batch_ids_snoc (spans : list delete_span) (sp : delete_span) :
+  delete_batch_ids (spans ++ [sp]) = delete_batch_ids spans ∪ delete_span_ids sp.
+Proof. rewrite delete_batch_ids_app /delete_batch_ids /= (right_id_L ∅ (∪)) //. Qed.
 
 (** Membership in [span_ids] is exactly the (mathematical) range test. *)
 Lemma span_ids_elem (v : yjs.idSpan.t) (idv : yjs.id.t) :
@@ -228,6 +236,24 @@ Proof.
     exists (clock i - uint.nat start)%nat. split.
     + destruct i as [ci ki]. simpl in *. f_equal; [done | lia].
     + apply elem_of_seq. lia.
+Qed.
+
+(** A batch none of whose ids is the last clock of [w64] or beyond has no
+    span that overflows: what the certificate of a received delete set
+    ([is_delete_set_certified], [history.v]) says of the spans that carry
+    it. *)
+Lemma delete_batch_ids_no_overflow (spans : list delete_span) :
+  (∀ i, i ∈ delete_batch_ids spans -> (Z.of_nat (clock i) + 1 < 2^64)%Z) ->
+  ∀ sp, sp ∈ spans -> delete_span_no_overflow sp.
+Proof.
+  move=> Hfits sp Hsp. rewrite /delete_span_no_overflow /range_no_overflow.
+  destruct (decide (uint.nat (delete_span_length sp) = 0%nat)) as [Hzero | Hpos]; first word.
+  set (last := MkYjsId (uint.nat (delete_span_client sp))
+                 (uint.nat (delete_span_start sp) + uint.nat (delete_span_length sp) - 1)%nat).
+  have Hlast : last ∈ delete_span_ids sp.
+  { rewrite /delete_span_ids range_ids_elem /last /=. split_and!; [done | lia | lia]. }
+  have := Hfits last (delete_span_ids_subseteq_batch sp spans Hsp last Hlast).
+  rewrite /last /=. word.
 Qed.
 
 (** Appending one span adds its char ids in accumulator order. *)

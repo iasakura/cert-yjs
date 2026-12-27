@@ -101,7 +101,7 @@ Proof.
      authority inside the share answers the handle's binding *)
   iDestruct (ghost_map_lookup with "HtypesAuth Hbind") as %Hbindlk.
   (* the handle's certificate against the shared authority: the ids it knows
-     deleted are in the store's delete set, hence tombstoned in this pool *)
+     deleted are in the store's delete set, so no live character has one *)
   iDestruct (auth_gset_frag_sub_dq with "Hdelete_set_auth Hdeleted_lb") as %Hdelsub.
   iDestruct (auth_gmap_gset_lookup_dq with "Hseq His_lb") as %(S' & HmS & HLsub).
   rewrite lookup_fmap in HmS. apply fmap_Some in HmS as (tm & Htmp & ->).
@@ -146,10 +146,10 @@ Proof.
       rewrite Hfst. symmetry.
       exact (proj1 Hregmodel name tv.(yjs.Text.inner') tm Hbindlk Htmp).
     - exact Hexcl. }
-  iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), deleted_items.
-  iFrame "Ht His_store His_hist Hbind His_lb Hdeleted_lb Hdeleted_items".
+  iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+  iFrame "Ht His_store His_hist Hbind His_lb Hdeleted_lb".
   iPureIntro. split_and!;
-    [reflexivity | reflexivity | exact Hdeleted_known | exact Hsorted | exact Hmay_insert].
+    [reflexivity | reflexivity | exact Hsorted | exact Hmay_insert].
 Qed.
 
 End text.

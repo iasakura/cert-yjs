@@ -19,8 +19,9 @@
       hypothesis the server's composition takes about the FFI.
     - [room_inv] ties the ghost log to the wire: per entry the S1 receipts
       ([entry_receipts], internal: the packet decodes, every input is
-      [is_accepted] by the server's store, and the server's history visibly
-      grew by the applied portion); per member the log's entries are exactly
+      [is_accepted] by the server's store, the server's history visibly
+      grew by the applied portion, and the characters its delete set names
+      are deleted for good); per member the log's entries are exactly
       the received prefix of that member's channel (S2, via [log_coh] + the
       per-entry [is_chan_msg] facts + the member's processed cursor), and
       everything the room has sent to a member embeds, in order, into the
@@ -93,7 +94,7 @@ Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries
 
 (** The abstract codec the deployment runs under (see
     certified_update_message.v). *)
-Context (decode : list u8 -> option (list Input)).
+Context (decode : list u8 -> option (list Input * gset YjsId)).
 
 (* ===== definitions ======================================================== *)
 
@@ -178,8 +179,10 @@ Definition is_room_log_entry (γ : room_names) (i : nat) (e : relay_entry) : iPr
 
 (** The S1 safety receipts of one processed packet: it decodes, the server's
     store accepted every input (forever delivered-or-buffered,
-    [own_store_accepted_sound]), and the server's history visibly grew by the
-    applied portion, in processing order. The history certificate [Herlb] is
+    [own_store_accepted_sound]), the server's history visibly grew by the
+    applied portion, in processing order, and every character its delete set
+    names is deleted for good ([is_delete_set_lb]: no read of the server's
+    text shows it, whether it has arrived or not). The history certificate [Herlb] is
     also the CONTENT route (issue #125): fed to [wp_Text__Len] /
     [wp_Text__CodeUnits] it guarantees a concurrent read's snapshot
     contains the applied portion's items, so no separate content certificate
@@ -188,10 +191,11 @@ Definition is_room_log_entry (γ : room_names) (i : nat) (e : relay_entry) : iPr
     bound. *)
 Definition entry_receipts (γs : store_names) (γh : history_names)
     (c : ClientId) (e : relay_entry) : iProp Σ :=
-  ∃ (inputs : list Input) (h : list Ev) (applied : list Input),
-    "%Herdec" ∷ ⌜decode e.(re_data) = Some inputs⌝ ∗
+  ∃ (inputs : list Input) (deleted : gset YjsId) (h : list Ev) (applied : list Input),
+    "%Herdec" ∷ ⌜decode e.(re_data) = Some (inputs, deleted)⌝ ∗
     "#Heracc" ∷ ([∗ list] x ∈ inputs, is_accepted γs (in_id x.2)) ∗
-    "#Herlb"  ∷ is_history_lb γh c (h ++ (deliver_ev <$> expand_inputs applied)).
+    "#Herlb"  ∷ is_history_lb γh c (h ++ (deliver_ev <$> expand_inputs applied)) ∗
+    "#Herdeleted" ∷ is_delete_set_lb γs deleted.
 
 #[global] Instance entry_receipts_persistent γs γh c e :
   Persistent (entry_receipts γs γh c e).
@@ -527,7 +531,7 @@ Proof.
   (* apply the batch to the room's document (store lock nested inside) *)
   wp_apply (wp_Doc__ApplyEncodedUpdate _ dv s_loc γs γh may_insert_anything c f s dq data ""%go
              ltac:(done) with "[$Hdoc $Hishist $Hpin $Hcodec $Hs $Hyprot]").
-  iIntros (h inputs applied m') "(Hs & %Hdec & #Hlb & #Haccepts & #Happlied)".
+  iIntros (h inputs applied deleted m') "(Hs & %Hdec & #Hlb & #Haccepts & #Happlied)".
   wp_auto.
   (* the position halves agree: n is exactly member j's entry count *)
   iDestruct (big_sepL_delete _ _ j mb with "Hposvs") as "[Hposj Hposvs]";
@@ -554,7 +558,8 @@ Proof.
     rewrite (entries_of_snoc_other j' L e Hne'). iExact "H". }
   (* the receipts of the new entry *)
   iAssert (entry_receipts γs γh c e) as "#Hrcpt".
-  { iExists inputs, h, applied. iFrame "Haccepts Hlb". done. }
+  { iExists inputs, deleted, h, applied. iDestruct "Happlied" as "(_ & _ & Hdeleted)".
+    iFrame "Haccepts Hlb Hdeleted". done. }
   (* fan out under the same critical section, iterating the table. Members
      below the loop cursor have been offered the new entry (their bundle is
      at L ++ [e]); the rest are still at L, which is what lets a successful

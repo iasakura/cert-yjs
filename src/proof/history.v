@@ -20,6 +20,9 @@
     - [is_op_cert γh op D]: the persistent certificate — "op was broadcast, and
       [D] covers its strict causal past" — minted by [Text.Insert], consumed by
       [applyUpdate];
+    - [is_update_certified γh pending deleted]: an update is certified: each
+      operation of its structs ([is_pending_certified]), and the insertion
+      of each character its delete set names ([is_delete_set_certified]);
     - the ghost API: [history_alloc] / [history_broadcast] /
       [history_deliver_batch]. All are fupd-only (no WP): they open the
       invariant, apply a bridge lemma to re-establish [history_wf]/[ops_coh]
@@ -130,6 +133,29 @@ Definition is_pending_certified (γh : history_names)
     (pending : list (TId * IntegrateInput (A := A))) : iProp Σ :=
   [∗ list] typedInput ∈ pending, is_op_cert γh (typedInput.1, OpInsert typedInput.2).
 
+(** [is_delete_set_certified γh deleted] (issue #133): every id of the delete
+    set [deleted] is the id of an operation of the global history, so some
+    replica did insert the character it deletes, and its clock can be
+    counted past in a machine word. The delete set's counterpart of
+    [is_pending_certified]: a delete is no operation and has no certificate
+    of its own, but the character it deletes has one. A sender has it for
+    every character of its document ([history_model_certified]). A receiver
+    needs it for the ids whose character has not arrived: with it, such an
+    id is never the id of the receiver's own next insert
+    ([history_fresh_id_uncertified]). Persistent. *)
+Definition is_delete_set_certified (γh : history_names) (deleted : gset YjsId) : iProp Σ :=
+  ⌜∀ i, i ∈ deleted -> (Z.of_nat (clock i) + 1 < 2^64)%Z⌝ ∗
+  [∗ set] i ∈ deleted, ∃ op : Op, ⌜opid op = i⌝ ∗ is_op_cert γh op.
+
+(** [is_update_certified γh pending deleted]: the two parts of an update, the
+    operations [pending] of its structs and the delete set [deleted], are
+    backed by the global history. What the store says of the update it hands
+    to an update observer, what the wire protocol asks of an update, and
+    what applying one takes. Persistent. *)
+Definition is_update_certified (γh : history_names)
+    (pending : list (TId * IntegrateInput (A := A))) (deleted : gset YjsId) : iProp Σ :=
+  is_pending_certified γh pending ∗ is_delete_set_certified γh deleted.
+
 (** [is_history_replay γh c h m] (issue #239, layer 1): a certified prefix
     [h] of client [c]'s history together with the document [m] it replays to
     ([history_state_coh]). The unit a read lock hands its reader (the told
@@ -160,6 +186,15 @@ Proof. apply _. Qed.
 Proof. apply _. Qed.
 #[global] Instance is_pending_certified_persistent γh pending :
   Persistent (is_pending_certified γh pending).
+Proof. apply _. Qed.
+#[global] Instance is_delete_set_certified_persistent γh deleted :
+  Persistent (is_delete_set_certified γh deleted).
+Proof. apply _. Qed.
+#[global] Instance is_delete_set_certified_timeless γh deleted :
+  Timeless (is_delete_set_certified γh deleted).
+Proof. apply _. Qed.
+#[global] Instance is_update_certified_persistent γh pending deleted :
+  Persistent (is_update_certified γh pending deleted).
 Proof. apply _. Qed.
 #[global] Instance own_client_history_timeless γh c h : Timeless (own_client_history γh c h).
 Proof. apply _. Qed.
@@ -552,6 +587,57 @@ Proof.
   rewrite Hs1 Hs2 in Hids |- *.
   exact (history_prefix_convergence_ids_at N c1 c2 h1 h2 m1 m2 (RootId name)
            Hwf Hpre1 Hpre2 Hcoh1 Hcoh2 Hids).
+Qed.
+
+(** A delete set's certificate restricts to its subsets and joins over
+    unions, and the empty set has one. *)
+Lemma is_delete_set_certified_subseteq (γh : history_names) (deleted deleted' : gset YjsId) :
+  deleted' ⊆ deleted ->
+  is_delete_set_certified γh deleted -∗ is_delete_set_certified γh deleted'.
+Proof.
+  iIntros (Hsub) "[%Hfits #Hcerts]". iSplit.
+  { iPureIntro. move=> i Hi. exact (Hfits i (Hsub i Hi)). }
+  iApply (big_sepS_subseteq with "Hcerts"). exact Hsub.
+Qed.
+
+Lemma is_delete_set_certified_union (γh : history_names) (deleted deleted' : gset YjsId) :
+  is_delete_set_certified γh deleted -∗ is_delete_set_certified γh deleted' -∗
+  is_delete_set_certified γh (deleted ∪ deleted').
+Proof.
+  iIntros "[%Hfits #Hcerts] [%Hfits' #Hcerts']". iSplit.
+  { iPureIntro. move=> i /elem_of_union [Hi | Hi]; [exact (Hfits i Hi) | exact (Hfits' i Hi)]. }
+  iApply big_sepS_intro. iIntros "!>" (i Hi). apply elem_of_union in Hi as [Hi | Hi].
+  - iApply (big_sepS_elem_of with "Hcerts"). exact Hi.
+  - iApply (big_sepS_elem_of with "Hcerts'"). exact Hi.
+Qed.
+
+Lemma is_delete_set_certified_empty (γh : history_names) :
+  ⊢ is_delete_set_certified γh ∅.
+Proof.
+  iSplit; last by rewrite big_sepS_empty.
+  iPureIntro. move=> i Hi. exfalso. set_solver.
+Qed.
+
+(** The id a client is about to insert with is in no certified delete set:
+    nobody has inserted under it yet ([history_fresh_id]). The bound is the
+    one [history_broadcast] takes. *)
+Lemma history_fresh_id_uncertified (γh : history_names) (c k : nat) (h : list Ev)
+    (m : DocModel) (deleted : gset YjsId) (E : coPset) :
+  ↑histN ⊆ E ->
+  history_state_coh h m ->
+  (∀ (t : TId) x, x ∈ doc_model_get m t -> clientId (item_id x) = c ->
+     (clock (item_id x) < k)%nat) ->
+  is_history γh -∗ is_delete_set_certified γh deleted -∗ own_client_history γh c h ={E}=∗
+    own_client_history γh c h ∗ ⌜MkYjsId c k ∉ deleted⌝.
+Proof.
+  iIntros (HE Hcoh Hbound) "#Hhist [_ #Hcertified] Hown".
+  destruct (decide (MkYjsId c k ∈ deleted)) as [Hin | Hnotin]; last by iFrame "Hown".
+  iDestruct (big_sepS_elem_of _ _ _ Hin with "Hcertified") as (op Hid) "Hcert".
+  iInv "Hhist" as ">Hinv" "Hclose". iNamed "Hinv".
+  iDestruct (hist_auth_elem_lookup with "HhistAuth Hown") as %Hc.
+  iDestruct (ghost_map_lookup with "HopsAuth Hcert") as %Hregistered.
+  have Hfresh := ops_coh_lookup_fresh N ops _ Hopscoh (history_fresh_id N c h m k Hwf Hc Hcoh Hbound).
+  exfalso. by rewrite Hid Hfresh in Hregistered.
 Qed.
 
 (** Certificate recovery: every item of the document a client's history

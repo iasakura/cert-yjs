@@ -191,6 +191,13 @@ Definition dead_kept (p p' : pool) : Prop :=
 Definition delete_set_tombstoned (delete_set : gset YjsId) (runs : list ItemRun) : Prop :=
   ∀ r, r ∈ runs -> ∀ y, y ∈ run_items r -> item_id y ∈ delete_set -> run_deleted r = true.
 
+(** [deletions_applied ids waiting runs]: what applying the deletions of the
+    ids [ids] leaves in [runs], with [waiting] the ids it keeps for a later
+    pass: no live char has an id of [ids], every id that is not kept is a
+    tombstoned char's, and only ids of [ids] are kept. *)
+Definition deletions_applied (ids waiting : gset YjsId) (runs : list ItemRun) : Prop :=
+  delete_set_tombstoned ids runs ∧ ids_tombstoned (ids ∖ waiting) runs ∧ waiting ⊆ ids.
+
 (** [pool_after_split p p' parent k]: [p'] is [p] after one node split at
     the [k]-th run of the type at [parent], the split spot named by its slot
     instead of a node address. Each
@@ -958,8 +965,8 @@ Qed.
     [integrate_live_refine input before after]: the same with "is one
     of [input]'s own chars" as the escape, what one integrate step reports.
     Used as: the loop invariant and the postcondition of
-    [wp_store__applyUpdate_unlocked] and the postcondition of
-    [wp_store__integrateDecoded]. *)
+    [wp_Transaction__integrateStructs_unlocked] and the postcondition of
+    [wp_Transaction__integrateDecoded]. *)
 Definition runs_within_or_from (inputs : list (TId * IntegrateInput (A := A)))
     (before after : list ItemRun) : Prop :=
   ∀ r, r ∈ after ->
@@ -1130,6 +1137,17 @@ Definition pool_clock_below (p : pool) (id : YjsId) : Prop :=
 Definition pool_has (p : pool) (d : YjsId) : Prop :=
   ∃ q tm x, p !! q = Some tm ∧ x ∈ tm_arr tm ∧ item_id x = d.
 
+(** A run's characters are characters of its type's document. *)
+Lemma all_runs_pool_has (p : pool) (r : ItemRun) (i : YjsId) :
+  r ∈ all_runs p -> i ∈ char_ids (run_items r) -> pool_has p i.
+Proof.
+  move=> /elem_of_all_runs [q [tm [Hq Hr]]] Hi.
+  rewrite /char_ids elem_of_list_to_set in Hi. apply list_elem_of_fmap in Hi as (y & -> & Hy).
+  exists q, tm, y. split_and!; [exact Hq | | done].
+  rewrite /tm_arr /runs_flatten. apply list_elem_of_join. exists (run_items r).
+  split; [exact Hy | by apply list_elem_of_fmap_2].
+Qed.
+
 (** [pool_clocks_contiguous p]: a client's clocks in the pool are gap-free
     from 0: below any char a client has, every clock of that client is
     taken. What [depsArrived]'s predecessor clause and the local clock
@@ -1263,49 +1281,42 @@ Definition accepted_coh (acc : gset YjsId) (h : list Ev)
     (pend : list (TId * IntegrateInput (A := A))) : Prop :=
   acc ⊆ delivered_ids h ∪ pending_id_set pend.
 
-(** Delete-set domain (docs/plan-delete-set.md, D1): every deleted id names
-    an integrated item of the current doc model. Stated over the MODEL, so
-    the store ops transport it with the model lemmas they already produce
-    ([docm_has_integrate_mono], [ValidReplay_mem]); the cells-level tombstone
-    mirror ([deleted_match]) is the D2 half. *)
-Definition delete_set_dom (delete_set : gset YjsId) (m : DocModel) : Prop :=
-  ∀ i, i ∈ delete_set -> doc_model_has m i = true.
+(** [delete_set_coh delete_set m buffered] (issue #133): every id of the
+    store's delete set is the id of an item of the document [m] or one of the
+    ids [buffered], those of the deletions that wait for their characters
+    ([ss_pending_deletes]). The delete set's counterpart of [accepted_coh]:
+    a deletion the store was told of is never forgotten, whether or not its
+    character has arrived. *)
+Definition delete_set_coh (delete_set : gset YjsId) (m : DocModel)
+    (buffered : gset YjsId) : Prop :=
+  ∀ i, i ∈ delete_set -> doc_model_has m i = true ∨ i ∈ buffered.
 
-(** The two transport laws of [delete_set_dom]: pointwise model growth, and the
-    applyUpdate batch step. *)
-Lemma delete_set_dom_mono (delete_set : gset YjsId) (m m' : DocModel) :
+(** The transport laws of [delete_set_coh]: the document grows, and the
+    delete set grows by ids that are accounted for. *)
+Lemma delete_set_coh_mono (delete_set : gset YjsId) (m m' : DocModel) (buffered : gset YjsId) :
   (∀ i, doc_model_has m i = true -> doc_model_has m' i = true) ->
-  delete_set_dom delete_set m -> delete_set_dom delete_set m'.
-Proof. move=> Hmono Hdom i Hi. exact (Hmono i (Hdom i Hi)). Qed.
+  delete_set_coh delete_set m buffered -> delete_set_coh delete_set m' buffered.
+Proof. move=> Hmono Hcoh i Hi. destruct (Hcoh i Hi) as [Hhas | Hbuffered]; [left; exact (Hmono i Hhas) | by right]. Qed.
 
-Lemma delete_set_dom_grow (delete_set S : gset YjsId) (m : DocModel) :
-  delete_set_dom delete_set m -> (∀ i, i ∈ S -> doc_model_has m i = true) ->
-  delete_set_dom (delete_set ∪ S) m.
+Lemma delete_set_coh_union (delete_set S : gset YjsId) (m : DocModel) (buffered : gset YjsId) :
+  delete_set_coh delete_set m buffered -> delete_set_coh S m buffered ->
+  delete_set_coh (delete_set ∪ S) m buffered.
 Proof.
-  move=> Hdom HS i /elem_of_union [Hi | Hi]; [exact (Hdom i Hi) | exact (HS i Hi)].
+  move=> Hcoh HS i /elem_of_union [Hi | Hi]; [exact (Hcoh i Hi) | exact (HS i Hi)].
 Qed.
 
 (** Growing ONE type's list (the [Text.Insert] step): ids present before are
     present after. *)
-Lemma delete_set_dom_insert (delete_set : gset YjsId) (m : DocModel) (t : TId)
-    (arr' : list (YjsItem A)) :
+Lemma delete_set_coh_insert (delete_set : gset YjsId) (m : DocModel) (buffered : gset YjsId)
+    (t : TId) (arr' : list (YjsItem A)) :
   (∀ x, x ∈ doc_model_get m t -> x ∈ arr') ->
-  delete_set_dom delete_set m -> delete_set_dom delete_set (<[t := arr']> m).
+  delete_set_coh delete_set m buffered -> delete_set_coh delete_set (<[t := arr']> m) buffered.
 Proof.
-  move=> Hgrow. apply delete_set_dom_mono => i /docm_has_spec [t0 [x [Hx Hid]]].
+  move=> Hgrow. apply delete_set_coh_mono => i /docm_has_spec [t0 [x [Hx Hid]]].
   apply docm_has_spec.
   destruct (decide (t0 = t)) as [-> | Hne].
   - exists t, x. rewrite docm_get_insert_eq. split; [exact (Hgrow x Hx) | exact Hid].
   - exists t0, x. rewrite docm_get_insert_ne //.
-Qed.
-
-Lemma delete_set_dom_ValidReplay (delete_set : gset YjsId)
-    (inputs : list (TId * IntegrateInput (A := A))) (m m' : DocModel) :
-  ValidReplay inputs m m' -> delete_set_dom delete_set m -> delete_set_dom delete_set m'.
-Proof.
-  move=> Hvr. apply delete_set_dom_mono => i /docm_has_spec [t [x [Hx Hid]]].
-  apply docm_has_spec. exists t, x.
-  split; [exact (ValidReplay_mem inputs m m' Hvr t x Hx) | exact Hid].
 Qed.
 
 Definition wire_integrate (m : DocModel) (typedInput : TId * IntegrateInput (A := A))

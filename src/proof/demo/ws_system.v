@@ -100,7 +100,7 @@ Context {observed_inG : ghost_varG Σ (list (YjsItem (list w16) * bool))}.
 Context {observers_inG : inG Σ (authR (gsetUR (gname * go_string)))}.
 Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries))}.
 
-Context (decode : list u8 -> option (list Input)).
+Context (decode : list u8 -> option (list Input * gset YjsId)).
 Context (encode : list Input -> gset YjsId -> list u8).
 
 (* ===== the contract of a boot expression ================================= *)
@@ -304,7 +304,7 @@ Theorem ws_system_dist_adequate Σ `{!all.allG Σ} `{hPre: !gooseGpreS Σ}
     `{observers_inG : !inG Σ (authR (gsetUR (gname * go_string)))}
     `{observers_agree_inG : !inG Σ (dfrac_agreeR (leibnizO registered_entries))}
     (host server_client : w64) (decoder encoder : func.t) (name : go_string)
-    (decode : list u8 -> option (list Input)) (encode : list Input -> gset YjsId -> list u8)
+    (decode : list u8 -> option (list Input * gset YjsId)) (encode : list Input -> gset YjsId -> list u8)
     (clients : list client_config)
     g σ0 :
   ws_wf g.(global_world) ->
@@ -341,7 +341,7 @@ Theorem ws_system_dist_adequate Σ `{!all.allG Σ} `{hPre: !gooseGpreS Σ}
     (λ g',
        (∀ ch n d,
           g'.(global_world).(ws_msgs) !! (ch, n) = Some d ->
-          ∃ inputs, decode d = Some inputs ∧ update_wf inputs) ∧
+          ∃ inputs deleted, decode d = Some (inputs, deleted) ∧ update_wf inputs) ∧
        reports_converge g'.(global_world).(ws_trace)).
 Proof.
   intros Hwf Hempty Htrace Hsilent Hpkg Hlctx0 Hdistinct Hcodec Hencoder Hroundtrip Happs.
@@ -411,12 +411,12 @@ Proof.
       iIntros (k d Hk) "Hd". rewrite Ht. iExact "Hd". }
     iApply fupd_mask_intro; [set_solver | iIntros "_"].
     iAssert ([∗ map] k↦d ∈ g'.(global_world).(ws_msgs),
-               ⌜∃ inputs, decode d = Some inputs ∧ update_wf inputs⌝)%I as "#Hpure".
+               ⌜∃ inputs deleted, decode d = Some (inputs, deleted) ∧ update_wf inputs⌝)%I as "#Hpure".
     { iApply (big_sepM_mono with "Hprot").
       iIntros (k d Hk) "Hd".
       rewrite Hp.
-      iDestruct "Hd" as (inputs) "(%Hdecodes & %Hwfb & _)".
-      iPureIntro. destruct Hdecodes as (decoded & Hdec & Hsame). exists decoded.
+      iDestruct "Hd" as (inputs deleted) "(%Hdecodes & %Hwfb & _)".
+      iPureIntro. destruct Hdecodes as (decoded & Hdec & Hsame). exists decoded, deleted.
       split; first exact Hdec.
       exact (update_wf_same_encoded_struct decoded inputs Hsame Hwfb). }
     iDestruct (big_sepM_pure_1 with "Hpure") as %Hall.
@@ -444,7 +444,7 @@ Theorem ws_typists_dist_adequate Σ `{!all.allG Σ} `{hPre: !gooseGpreS Σ}
     `{observers_inG : !inG Σ (authR (gsetUR (gname * go_string)))}
     `{observers_agree_inG : !inG Σ (dfrac_agreeR (leibnizO registered_entries))}
     (host server_client : w64) (decoder encoder : func.t) (name : go_string)
-    (decode : list u8 -> option (list Input)) (encode : list Input -> gset YjsId -> list u8)
+    (decode : list u8 -> option (list Input * gset YjsId)) (encode : list Input -> gset YjsId -> list u8)
     (typists : list (go_string * w64 * go_string))
     g σ0 :
   let clients := (λ typist, typist_config typist.1.1 typist.1.2 typist.2) <$> typists in
@@ -468,7 +468,7 @@ Theorem ws_typists_dist_adequate Σ `{!all.allG Σ} `{hPre: !gooseGpreS Σ}
     (λ g',
        (∀ ch n d,
           g'.(global_world).(ws_msgs) !! (ch, n) = Some d ->
-          ∃ inputs, decode d = Some inputs ∧ update_wf inputs) ∧
+          ∃ inputs deleted, decode d = Some (inputs, deleted) ∧ update_wf inputs) ∧
        reports_converge g'.(global_world).(ws_trace)).
 Proof.
   intros clients Hwf Hempty Htrace Hsilent Hpkg Hlctx0 Hdistinct Hcodec Hencoder Hroundtrip.

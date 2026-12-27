@@ -90,6 +90,30 @@ Proof.
   by rewrite -(Hmodels name parent tm Hbind Htm).
 Qed.
 
+(** Every id the transaction deleted is the id of an item of the model: it is
+    tombstoned in the store, and a tombstone is an item whose bit is set. *)
+#[local] Lemma own_transaction_notified_tombstoned_items (tr s_loc : loc) (γs : store_names)
+    (γh : history_names) (origin : go_string) (c : ClientId) (h : list Ev) (m : DocModel)
+    (pend : list Input) (deleted inserted tombstoned : gset YjsId) :
+  own_transaction_notified tr s_loc γs γh origin c h m pend deleted inserted tombstoned -∗
+  ⌜∀ i, i ∈ tombstoned -> ∃ (name : P) (item : YjsItem A),
+     item ∈ doc_model_get m (RootId name) ∧ item_id item = i⌝.
+Proof.
+  iIntros "Htx". iDestruct "Htx" as (state delete_set insert_slice delete_slice) "Htx". iNamed "Htx".
+  iDestruct (own_replica_history_registry_models with "Hreplica_history") as %Hmodels.
+  iNamed "Hstore". iNamed "Hcore".
+  iDestruct (own_store_state_registry_coh with "Hstate") as %Hregistered.
+  iPureIntro. move=> i Hi. apply Htombstoned_sub in Hi.
+  rewrite (proj2 Hpend_tomb) /pool_tombstoned in Hi.
+  apply elem_of_runs_tombstoned in Hi as (r & Hr & _ & Hir).
+  have Hhas := proj1 (pool_has_doc_model_has m _ _ i Hregistered Hmodels) (all_runs_pool_has _ r i Hr Hir).
+  apply docm_has_spec in Hhas as (t & item & Hitem & Hid).
+  have Hnonempty : doc_model_get m t ≠ [].
+  { move=> Hnil. rewrite Hnil in Hitem. by apply elem_of_nil in Hitem. }
+  destruct (proj2 Hmodels t Hnonempty) as (name & parent & -> & _).
+  by exists name, item.
+Qed.
+
 (** Every item of the notified transaction's model is certified in the
     global history, with exactly its input ([history_model_certified], for
     the history the transaction holds). *)
@@ -109,7 +133,8 @@ Proof.
   iMod (history_model_certified γh c h m E HE Hhcoh with "Hishist Hhist") as "[Hhist #Hcerts]".
   iModIntro. iFrame "Hcerts".
   iExists state, ds, insert_sl, delete_sl. iFrame "Hstore Horigin Htrstore Hinsertf Hinsert Hdeletef Hdelete". iSplitR; first done.
-  iExists acc. iFrame "Hhist Hpendcert Hacc". done.
+  iSplitL; last done.
+  iExists acc. iFrame "Hhist Hbuffercert Hacc". done.
 Qed.
 
 (** Borrowing what [notifyUpdate] reads: the transaction's [store],
@@ -147,6 +172,7 @@ Proof.
   iIntros "Htrstore Horigin Hdeletef Hdelete Hupdate_observers_field Hupdate_observers_slice".
   iExists state, ds, insert_sl, delete_sl. iSplitR; first done.
   iFrame "Hreplica_history Horigin Htrstore Hinsertf Hinsert Hdeletef Hdelete Hcore".
+  iSplitL; last done.
   iExists observers_mref. iFrame "Hobserversf Hregistry".
   iExists observers_slice, observers.
   iFrame "Hupdate_observers_field Hupdate_observers_slice Hupdate_observers_cap Hupdate_observers_specs".
@@ -224,11 +250,21 @@ Proof.
   iIntros (structs_slice structs) "(Htx & Hstructs & %Hstructs)".
   iMod (own_transaction_notified_model_certified _ _ _ _ _ _ _ _ _ _ _ _ ⊤ with "Hishist Htx")
     as "[Htx #Hcerts]"; first done.
-  iAssert (is_update_certified γh structs) as "#Hcertified".
-  { iSplit; first (iPureIntro; exact (inserted_structs_update_wf structs m inserted Hstructs Hfits)).
-    rewrite /is_pending_certified. iApply big_sepL_forall. iIntros (k input Hk).
-    destruct (proj1 (Hstructs input) (list_elem_of_lookup_2 _ _ _ Hk)) as (name & item & [Hitem _] & ->).
+  iDestruct (own_transaction_notified_tombstoned_items with "Htx") as %Htombstoned_items.
+  iAssert (is_update_certified γh (expand_inputs structs) tombstoned) as "#Hcertified".
+  { iSplit.
+    { rewrite /is_pending_certified. iApply big_sepL_forall. iIntros (k input Hk).
+      destruct (proj1 (Hstructs input) (list_elem_of_lookup_2 _ _ _ Hk)) as (name & item & [Hitem _] & ->).
+      iApply ("Hcerts" $! (RootId name) item Hitem). }
+    (* the delete set: each id is an item's, inserted by a certified operation *)
+    iSplit.
+    { iPureIntro. move=> i Hi. destruct (Htombstoned_items i Hi) as (name & item & Hitem & <-).
+      exact (Hfits name item Hitem). }
+    iApply big_sepS_intro. iIntros "!>" (i Hi).
+    destruct (Htombstoned_items i Hi) as (name & item & Hitem & <-).
+    iExists (RootId name, OpInsert (input_of_item item)). iSplit; first done.
     iApply ("Hcerts" $! (RootId name) item Hitem). }
+  have Hstructs_wf := inserted_structs_update_wf structs m inserted Hstructs Hfits.
   have Hunits : structs_units_allowed (γs.(sn_may_insert) origin) structs :=
     inserted_structs_units_allowed _ structs m inserted Hstructs Hallowed.
   iDestruct (own_transaction_notified_update_observers_acc with "Htx")
@@ -281,7 +317,7 @@ Proof.
   iIntros (bytes_slice) "(Hstructs & Hdelete & Hbytes & Hbytes_cap)".
   wp_auto.
   wp_apply ("Hcallback" $! bytes_slice structs tombstoned origin with "[Hbytes Hbytes_cap]").
-  { rewrite /own_emitted_update. iFrame "Hbytes Hbytes_cap Hcertified". iPureIntro. exact Hunits. }
+  { rewrite /own_emitted_update. iFrame "Hbytes Hbytes_cap Hcertified". by iPureIntro. }
   wp_for_post.
   iFrame. iPureIntro. clear -Hinside Hi. word.
 Qed.

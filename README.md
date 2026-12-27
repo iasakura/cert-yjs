@@ -52,7 +52,9 @@ never panics and has no data races.
 - **Applying updates from other replicas.** Applying a decoded update never
   fails, and updates may arrive in any order. Each insertion in an update is
   either applied or, when a character it depends on has not arrived yet, kept
-  in a buffer that later updates retry. No insertion is dropped.
+  in a buffer that later updates retry. No insertion is dropped. Every
+  deletion in an update takes effect: once the update is applied, no read
+  shows the deleted character, even if the character itself arrives only later.
 - **Transactions.** `Doc.Transact` runs a group of writes (`InsertIn`,
   `DeleteIn`) as one transaction, as Yjs's `doc.transact` does. No other
   goroutine can write until the transaction ends, and `CodeUnitsIn` returns
@@ -90,8 +92,8 @@ never panics and has no data races.
   pairs stay whole is exchanged exactly.
 - **Stronger specifications.** The specifications do not yet say that
   `Insert` inserts the new characters at the requested index, which characters
-  `Delete` marks, what the deletions carried by an update from another replica
-  do, or that a buffered insertion is applied once what it depends on has
+  `Delete` marks, that applying an update marks only characters that some update
+  deleted, or that a buffered insertion is applied once what it depends on has
   arrived.
 - **Convergence of the Go replicas.** Rocq-Yjs proves convergence for replicas
   that apply insertions in causal order. The Go, like Yjs, applies an insertion

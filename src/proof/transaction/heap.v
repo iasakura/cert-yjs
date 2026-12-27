@@ -32,6 +32,10 @@
       [transact] asks of its closure: run the fresh transaction, opened
       with [origin], to an end state where [Q] holds, inserting only code
       units that are [allowed].
+    - [own_transaction_before_deletes tr s γs γh origin c h m pend deleted
+      inserted tombstoned changed]: the transaction inside [applyUpdate],
+      between the integration of the structs and the application of the
+      deletions (non-public).
     - [own_transaction_notified tr s γs γh origin c h m pend deleted
       inserted tombstoned]: the transaction after [notify], what
       [notifyUpdate] reads (non-public).
@@ -57,7 +61,8 @@
       transaction (what [Doc.ApplySyncUpdate] composes with).
 
     The WPs: [transaction/wp_private.v] (the record steps, [integrate],
-    [deleteNode]), [transaction/deleteRange.v], [transaction/applyUpdate.v],
+    [deleteNode]), [transaction/deleteRange.v],
+    [transaction/integrateStructs.v], [transaction/applyUpdate.v],
     [transaction/notify.v], [transaction/insertedStructs.v],
     [transaction/notifyUpdate.v], [transaction/transact.v]. *)
 From New.proof Require Import proof_prelude.
@@ -172,7 +177,7 @@ Proof. rewrite /changed_types_bound. apply _. Qed.
     pool's uniqueness of ids that says a type outside [changed] has no id in
     either set, so its snapshot now is its snapshot at the start, which is
     what lets [notify] skip it. What the transaction's batch methods
-    ([applyUpdate], [applyDeleteSpans]) take and give back, next to the
+    ([integrateStructs], [applyDeleteSpans]) take and give back, next to the
     store's data. *)
 Definition own_transaction_record (tr s_loc : loc) (γs : store_names) (m : DocModel)
     (deleted inserted tombstoned : gset YjsId) (changed : gset P) : iProp Σ :=
@@ -217,13 +222,34 @@ Definition own_transaction (tr s_loc : loc) (γs : store_names) (γh : history_n
     "Hrecord" ∷ own_transaction_record tr s_loc γs m deleted inserted tombstoned changed ∗
     "%Hstart" ∷ ⌜transaction_start m deleted inserted tombstoned m0 deleted0⌝.
 
+(** [own_transaction_before_deletes tr s_loc γs γh origin c h m pend deleted
+    inserted tombstoned changed]: the transaction at [tr] inside
+    [applyUpdate], after [integrateStructs] and before [applyDeleteSpans]
+    (issue #133). It is [own_transaction] but for one condition of the
+    store: a character that [integrateStructs] just integrated may be live
+    though the store's delete set has its id, because its deletion arrived
+    earlier and still waits in the buffer ([own_store_data_when] at
+    [false]). Non-public: what [integrateStructs] hands to
+    [applyDeleteSpans], which gives [own_transaction] back. *)
+Definition own_transaction_before_deletes (tr s_loc : loc) (γs : store_names) (γh : history_names)
+    (origin : go_string) (c : ClientId) (h : list Ev) (m : DocModel)
+    (pend : list (TId * IntegrateInput (A := A)))
+    (deleted inserted tombstoned : gset YjsId) (changed : gset P) : iProp Σ :=
+  ∃ (m0 : DocModel) (deleted0 : gset YjsId),
+    "Hdata" ∷ own_store_data_when false s_loc γs γh c h m pend deleted ∗
+    "Hobservers" ∷ own_observers s_loc γs γh 1 m0 deleted0 ∗
+    "Horigin" ∷ own_transaction_origin tr origin ∗
+    "Hrecord" ∷ own_transaction_record tr s_loc γs m deleted inserted tombstoned changed ∗
+    "%Hstart" ∷ ⌜transaction_start m deleted inserted tombstoned m0 deleted0⌝.
+
 (** [own_transaction_notified tr s_loc γs γh origin c h m pend deleted
     inserted tombstoned]: the transaction at [tr] after the observers of its
     types were told ([notify]): the store with its data and its observers
     both at the current state [(m, deleted)], and the four fields of the
     struct that [notifyUpdate] still reads, the store, the origin, and the
     spans of what the transaction inserted and of what it deleted, the two
-    parts of its update. The rest of the record (the changed types) was
+    parts of its update, the latter among the tombstoned ids of the store.
+    The rest of the record (the changed types) was
     consumed by [notify] and is left out. Non-public: what [notify] hands
     to [notifyUpdate] inside [commit]. *)
 Definition own_transaction_notified (tr s_loc : loc) (γs : store_names) (γh : history_names)
@@ -239,7 +265,8 @@ Definition own_transaction_notified (tr s_loc : loc) (γs : store_names) (γh : 
     "Hinsertf" ∷ (tr .[(yjs.Transaction.t), "insertSet"]) ↦ insert_slice ∗
     "Hinsert" ∷ own_id_spans insert_slice (DfracOwn 1) inserted ∗
     "Hdeletef" ∷ (tr .[(yjs.Transaction.t), "deleteSet"]) ↦ delete_slice ∗
-    "Hdelete" ∷ own_id_spans delete_slice (DfracOwn 1) tombstoned.
+    "Hdelete" ∷ own_id_spans delete_slice (DfracOwn 1) tombstoned ∗
+    "%Htombstoned_sub" ∷ ⌜tombstoned ⊆ deleted⌝.
 
 (** [closure_runs_transaction s_loc γs γh origin allowed f Q]: the closure
     [f] runs one transaction of the store at [s_loc], opened with the origin

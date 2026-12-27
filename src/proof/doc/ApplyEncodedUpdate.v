@@ -1,14 +1,16 @@
 (** [wp_Doc__ApplyEncodedUpdate]: the byte-level entry point of the update
     path (issue #107, W3b). Decode one wire message with the deployment's
-    codec value and apply the batch through [wp_Doc__ApplySyncUpdate].
+    codec value and apply the update through [wp_Doc__ApplySyncUpdate].
 
     Everything the apply needs comes off the wire protocol
     [is_certified_update_message]: the decode fact closes the codec's failure
     branch (dead under the protocol), [update_wf] discharges the no-wrap and
-    rootedness premises, and the per-char certificates feed the total drain. The
-    caller learns the S1 receipts: every decoded input is [is_accepted] by the
-    store (forever delivered-or-buffered), and the client's history visibly grew
-    by the applied portion. *)
+    rootedness premises, and [is_update_certified] is the certificate of the
+    structs and of the delete set. The caller learns what
+    [wp_Doc__ApplySyncUpdate] tells: every decoded struct is [is_accepted] by
+    the store (forever delivered-or-buffered), the client's history visibly
+    grew by the applied portion, and no read shows a character that the
+    decoded delete set names, from now on ([is_applied_certs]). *)
 From New.proof Require Import proof_prelude.
 From New.code.github_com.iasakura.cert_yjs Require Import yjs.
 From New.generatedproof.github_com.iasakura.cert_yjs Require Import yjs.
@@ -56,7 +58,7 @@ Context {observed_inG : ghost_varG Σ (list (YjsItem A * bool))}.
 Context {observers_inG : inG Σ (authR (gsetUR (gname * go_string)))}.
 Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries))}.
 
-Context (decode : list u8 -> option (list Input)).
+Context (decode : list u8 -> option (list Input * gset YjsId)).
 
 Lemma wp_Doc__ApplyEncodedUpdate (dv s_loc : loc) (γs : store_names)
     (γh : history_names) (may_insert : go_string -> w16 -> Prop)
@@ -67,16 +69,17 @@ Lemma wp_Doc__ApplyEncodedUpdate (dv s_loc : loc) (γs : store_names)
       is_store_client γs c ∗ codec_spec decode f ∗
       s ↦*{dq} data ∗ is_certified_update_message decode γh data }}}
     dv @! (go.PointerType yjs.Doc) @! "ApplyEncodedUpdate" #f #s #origin
-  {{{ (h : list Ev) (inputs applied : list Input) (m' : gmap TId (list (YjsItem A))), RET #true;
+  {{{ (h : list Ev) (inputs applied : list Input) (deleted : gset YjsId)
+      (m' : gmap TId (list (YjsItem A))), RET #true;
       s ↦*{dq} data ∗
-      ⌜decode data = Some inputs⌝ ∗
+      ⌜decode data = Some (inputs, deleted)⌝ ∗
       is_history_lb γh c (h ++ (deliver_ev <$> expand_inputs applied)) ∗
       ([∗ list] x ∈ inputs, is_accepted γs (in_id x.2)) ∗
-      is_applied_certs γs applied m' }}}.
+      is_applied_certs γs applied deleted m' }}}.
 Proof.
   move=> Hanything.
   wp_start as "(#His_doc & #Hishist & #Hpin & #Hcodec & Hs & #Hprot)".
-  iDestruct "Hprot" as (inputs) "(%Hdecodes & %Hwf & #Hcerts)".
+  iDestruct "Hprot" as (inputs deleted) "(%Hdecodes & %Hwf & #Hcertified)".
   destruct Hdecodes as (decoded & Hdec & Hsame).
   wp_auto.
   wp_apply ("Hcodec" with "[$Hs]").
@@ -84,17 +87,17 @@ Proof.
   destruct ok; last first.
   { (* dead under the protocol: the message decodes *)
     iDestruct "Hres" as %Hnone. rewrite Hdec in Hnone. discriminate. }
-  iDestruct "Hres" as (decoded' deleted) "(%Hdec' & Hupd & Hdel)".
-  rewrite Hdec in Hdec'. injection Hdec' as <-.
+  iDestruct "Hres" as (decoded' deleted') "(%Hdec' & Hupd & Hdel)".
+  rewrite Hdec in Hdec'. injection Hdec' as <- <-.
   (* the decoder's slice denotes the certified batch too: the two are the
      same encoded structs *)
   iDestruct (own_update_structs_same_encoded_struct _ _ _ _ Hsame with "Hupd") as "Hupd".
   wp_auto.
   wp_apply (wp_Doc__ApplySyncUpdate _ _ _ _ may_insert c _ _ _ _ inputs deleted origin Hwf Hanything
-              with "[$His_doc $Hishist $Hpin $Hupd $Hdel $Hcerts]").
+              with "[$His_doc $Hishist $Hpin $Hupd $Hdel $Hcertified]").
   iIntros (h applied m') "(Hupd & Hdel & #Hlb & #Haccepts & #Happlied)".
   wp_auto.
-  iApply ("HΦ" $! h decoded applied m').
+  iApply ("HΦ" $! h decoded applied deleted m').
   iFrame "Hs Hlb Happlied". iSplit; first done.
   (* acceptance is by id, and the same encoded struct has the same id *)
   iApply big_sepL_forall. iIntros (i x Hx).

@@ -187,8 +187,8 @@ Lemma wp_TextObserver__Poll (obs t : loc) (γs : store_names) (γh : history_nam
 Proof.
   wp_start as "(Hobs & #Htext & #Hpin & #Hlb)".
   iNamed "Hobs".
-  iDestruct "Htext" as (tv' s_loc' parent' deleted_items)
-    "(#Ht' & %Hstore' & %Hinner' & #His_store' & #His_hist & #Hbind' & #His_lb & #Hdeleted_lb' & #Hdeleted_items & %Hdeleted_known & %HsortedL & %Hmay_insert)".
+  iDestruct "Htext" as (tv' s_loc' parent')
+    "(#Ht' & %Hstore' & %Hinner' & #His_store' & #His_hist & #Hbind' & #His_lb & #Hdeleted_lb' & %HsortedL & %Hmay_insert)".
   iCombine "Ht Ht'" gives %Heqtv. subst tv'.
   subst s_loc' parent'.
   wp_auto.
@@ -541,11 +541,12 @@ Proof.
     have HMsub : ∀ (q : loc) (S1 S2 : gset (YjsItem A)), M !! q = Some S1 -> M !! q = Some S2 -> S1 ⊆ S2.
     { move=> q S1 S2 H1 H2. rewrite H1 in H2. injection H2 as <-. done. }
     iMod (auth_gmap_gset_grow_snap γs.(sn_seq) M M (reflexivity _) HMsub with "Hseq") as "[Hseq #Hitems_new]".
-    iAssert (own_delete_set γs m (all_runs p)) with "[Hdelete_set_auth]" as "Hdelete_set".
+    iAssert (own_delete_set γs m (all_runs p) (delete_batch_ids pdel) true)
+      with "[Hdelete_set_auth]" as "Hdelete_set".
     { iExists delete_set. iFrame "Hdelete_set_auth". iPureIntro.
-      split; [exact Hdelete_set_dom | exact Hdelete_set_tomb]. }
+      split; [exact Hdelete_set_coh | exact Hdelete_set_tomb]. }
     destruct (current_deleted_ids_grow m bind p _ tm Hreg Hregmodel Htmp) as [Hdom_cur Htomb_cur].
-    iMod (own_delete_set_grow γs m p (snapshot_deleted_ids (runs_model tm.(tm_runs))) Hpoolinv Hdom_cur Htomb_cur with "Hdelete_set") as "[Hdelete_set #Hdellb_new]".
+    iMod (own_delete_set_grow γs m p (snapshot_deleted_ids (runs_model tm.(tm_runs))) _ Hpoolinv Hdom_cur Htomb_cur with "Hdelete_set") as "[Hdelete_set #Hdellb_new]".
     (* the read API's facts about the current snapshot *)
     iDestruct (is_store_client_agree with "Hclientpin Hpin") as %Heqc. subst c.
     iDestruct (is_history_lb_prefix with "Hhist Hlb") as %Hpref.

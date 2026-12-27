@@ -59,6 +59,14 @@ via `docm_has_integrate_mono`, `applyUpdate` via `ValidReplay_mem`,
 `Text.Delete` and `GetOrCreateText` change `m` not at all. The cells-level
 mirror (`deleted_match`, section 3) stays a D2 concern.
 
+REVISED with the wire deletes (issue #133): a received delete set may name
+characters that have not arrived, and the store promises their deletion too, so
+the bound is `delete_set_coh delete_set m buffered := ∀ i ∈ delete_set,
+doc_model_has m i = true ∨ i ∈ buffered`, with `buffered` the ids of the spans in
+`pendingDeletes`. `own_delete_set` also says that every character that has an id
+of the set is tombstoned, whether it was here when the deletion came or arrived
+after it.
+
 ## 3. Coherence: the Deleted bit mirrors the set
 
 `store_inv`'s per-type body gains `deleted_match` (the name from #37's
@@ -167,8 +175,10 @@ covered by the M2 no-op cell surgery (`split_cells_flatten` etc.).
   where `deleteRange`'s idempotence actually consumes it. Growth-only
   tracking needs no uniqueness: the domain bound is monotone in the pool and
   Delete only ever adds ids of chars it just tombstoned. No Go changes.
-- **D2 (wire deletes, issue #133)**, split into two steps so the tree stays
-  green and the proof work is isolated from the API churn:
+- **D2 (wire deletes, issue #133)**, done. As built, `deleted_match` was not
+  needed: `own_delete_set` carries the direction that the read specifications use
+  (an id of the set is never visible). It was split into two steps so the tree
+  stays green and the proof work is isolated from the API churn:
   - **D2a**: the `deleteSpan` type and `store.deleteRange` (Go + goose +
     behaviour tests: exact coverage, idempotence, skipping unintegrated
     chars, remote convergence), plus its WP `wp_store__deleteRange`. Touches
@@ -197,9 +207,6 @@ covered by the M2 no-op cell surgery (`split_cells_flatten` etc.).
 - Position-pinned specs (#37 goal 1-2, #21): the delete set makes them
   STATEABLE, but pinning `findPos`'s `p` to the visible index is its own
   surgery over the M1 offset-aware spec; bundled with D3/#40 at the latest.
-- Pending/uncovered delete spans (#43): spans over not-yet-delivered ids
-  buffer in y-octo's pending machinery; the verified subset keeps the
-  covered-batch precondition.
 - GC (y-octo `optimize`/`gc_delete_set`): content of deleted items is
   reclaimed; changes the item representation (GC nodes) and is far out of
   the verified subset.

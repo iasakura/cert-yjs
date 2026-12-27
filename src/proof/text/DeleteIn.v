@@ -117,7 +117,7 @@ Proof.
   wp_start as "(Htext & Htx)".
   (* the ghost updates at the exits happen after the last program step *)
   iApply wp_fupd.
-  iDestruct "Htext" as (tv text_store parent deleted_items) "Htext". iNamed "Htext".
+  iDestruct "Htext" as (tv text_store parent) "Htext". iNamed "Htext".
   iDestruct "His_store" as "#His_store".
   subst text_store.
   iDestruct "Htx" as (state0 ds0 m0 deleted0) "Htx". iNamed "Htx".
@@ -142,14 +142,6 @@ Proof.
   apply fmap_Some in HmS as (ts & Htsp & ->).
   (* the registry binds [name] to this text; the history is untouched by
      Delete ([tm_arr] is tombstone-only), so [Hhist]/[Hhcoh] just thread. *)
-  (* the handle's deleted-id witness sits at the same key, so the same
-     comparison places it in THIS type's document *)
-  iDestruct (auth_gmap_gset_lookup with "Hseq Hdeleted_items") as %(Sd & HmSd & Hdelitemssub).
-  rewrite lookup_fmap Htsp /= in HmSd. injection HmSd as <-.
-  have Hdelitems_arr : ∀ x, x ∈ deleted_items -> x ∈ tm_arr ts.
-  { intros x Hx. have Hxg : x ∈ (list_to_set (tm_arr ts) : gset (YjsItem A)).
-    { apply Hdelitemssub. rewrite elem_of_list_to_set. exact Hx. }
-    rewrite elem_of_list_to_set in Hxg. exact Hxg. }
   iDestruct (ghost_map_lookup with "HtypesAuth Hbind") as %Hbindlk.
   have Hmt : doc_model_get m (RootId name) = (tm_arr ts) := Hmtypes name parent ts Hbindlk Htsp.
   subst parent.
@@ -249,7 +241,7 @@ Proof.
   clear Hoff Hlftloc Hrgtloc Hpbound.
   (* the tombstone-set invariant follows the normalization: a split only
      refines the live cells (plan-delete-set.md section 3) *)
-  iDestruct (own_delete_set_refine γs m p0 p1 (proj1 (proj2 (proj2 Hlr1))) with "Hdelete_set") as "Hdelete_set".
+  iDestruct (own_delete_set_refine γs m p0 p1 _ (proj1 (proj2 (proj2 Hlr1))) with "Hdelete_set") as "Hdelete_set".
   wp_auto.
   (* Loop invariant: the cursor [q] walks the (possibly re-split) run list
      of this text, tombstoning whole visible runs through [deleteNode]; a
@@ -270,7 +262,7 @@ Proof.
     "Htrp" ∷ tr_ptr ↦ tr ∗
     "Hseq" ∷ own γs.(sn_seq) (● ((λ tm : type_model, (list_to_set (tm_arr tm) : gset (YjsItem A))) <$> p0) : authR (gmapUR loc (gsetUR (YjsItem A)))) ∗
     "Hhist" ∷ own_client_history γh (uint.nat client) h ∗
-    "Hdelete_set" ∷ own_delete_set γs m (all_runs pj) ∗
+    "Hdelete_set" ∷ own_delete_set γs m (all_runs pj) (delete_batch_ids pdel) true ∗
     "HtypesAuth" ∷ ghost_map_auth γs.(sn_types) 1 bind ∗
     "%Hpj" ∷ ⌜pj !! tv.(yjs.Text.inner') = Some (MkTypeModel runsj)⌝ ∗
     "%Hlj" ∷ ⌜locsj !! tv.(yjs.Text.inner') = Some lsj⌝ ∗
@@ -326,20 +318,10 @@ Proof.
         rewrite /char_ids elem_of_list_to_set list_elem_of_fmap in Hi'.
         destruct Hi' as (x & -> & Hx).
         exists (RootId name), x. split; [rewrite Hmt; exact Hx | reflexivity]. }
-      iMod (own_delete_set_grow γs m pj dels Hpoolj Hdelsdom Hdelstomb with "Hdelete_set")
+      iMod (own_delete_set_grow γs m pj dels _ Hpoolj Hdelsdom Hdelstomb with "Hdelete_set")
         as "[Hdelete_set #Hdelslb]".
       iDestruct (is_delete_set_lb_union with "Hdeleted_lb Hdelslb") as "#Hdelsunion".
-      (* the witness for the grown delete set: this text's whole document, which
-         holds the chars the handle already knew deleted and the ones just
-         deleted alike. [Delete] never touches [tm_arr], so the item-set
-         authority already holds it *)
-      have Hseqlk : ((λ tm : type_model, (list_to_set (tm_arr tm) : gset (YjsItem A))) <$> p0)
-                      !! tv.(yjs.Text.inner') = Some (list_to_set (tm_arr ts)).
-      { rewrite lookup_fmap Htsp //. }
-      iMod (auth_gmap_gset_grow γs.(sn_seq) _ tv.(yjs.Text.inner')
-              (list_to_set (tm_arr ts)) (list_to_set (tm_arr ts)) Hseqlk (reflexivity _)
-              with "Hseq") as "[Hseq #Hfulllb]".
-      iEval (rewrite (insert_id _ _ _ Hseqlk)) in "Hseq".
+      (* [Delete] never touches [tm_arr], so the item-set authority stays *)
       iEval (rewrite -(pool_seq_map_ext p0 pj tv.(yjs.Text.inner') ts (MkTypeModel runsj)
                          Hdompj Htsp Hpj Harrj)) in "Hseq".
       (* the store after the delete, the tombstone state grown by [dels]:
@@ -363,15 +345,9 @@ Proof.
       iModIntro.
       iApply ("HΦ" $! dels).
       iSplitL "Ht His_store His_lb".
-      { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), (tm_arr ts).
-        iFrame "Ht His_store His_hist Hbind His_lb Hfulllb Hdelsunion".
-        iPureIntro. split_and!;
-          [reflexivity | reflexivity
-          | apply union_least;
-              [etrans; [exact Hdeleted_known
-                       | exact (char_ids_mono deleted_items (tm_arr ts) Hdelitems_arr)]
-              | exact Hdelsarr]
-          | exact Hsorted | exact Hmay_insert]. }
+      { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+        iFrame "Ht His_store His_hist Hbind His_lb Hdelsunion".
+        iPureIntro. split_and!; [reflexivity | reflexivity | exact Hsorted | exact Hmay_insert]. }
       (* the transaction after the delete: the record's meaning at the same
          model, this text among the changed types once a char is tombstoned *)
       iSplitL "Hchanges Hstore Hobservers Horigin".
@@ -434,20 +410,10 @@ Proof.
         rewrite /char_ids elem_of_list_to_set list_elem_of_fmap in Hi'.
         destruct Hi' as (x & -> & Hx).
         exists (RootId name), x. split; [rewrite Hmt; exact Hx | reflexivity]. }
-      iMod (own_delete_set_grow γs m pj dels Hpoolj Hdelsdom Hdelstomb with "Hdelete_set")
+      iMod (own_delete_set_grow γs m pj dels _ Hpoolj Hdelsdom Hdelstomb with "Hdelete_set")
         as "[Hdelete_set #Hdelslb]".
       iDestruct (is_delete_set_lb_union with "Hdeleted_lb Hdelslb") as "#Hdelsunion".
-      (* the witness for the grown delete set: this text's whole document, which
-         holds the chars the handle already knew deleted and the ones just
-         deleted alike. [Delete] never touches [tm_arr], so the item-set
-         authority already holds it *)
-      have Hseqlk : ((λ tm : type_model, (list_to_set (tm_arr tm) : gset (YjsItem A))) <$> p0)
-                      !! tv.(yjs.Text.inner') = Some (list_to_set (tm_arr ts)).
-      { rewrite lookup_fmap Htsp //. }
-      iMod (auth_gmap_gset_grow γs.(sn_seq) _ tv.(yjs.Text.inner')
-              (list_to_set (tm_arr ts)) (list_to_set (tm_arr ts)) Hseqlk (reflexivity _)
-              with "Hseq") as "[Hseq #Hfulllb]".
-      iEval (rewrite (insert_id _ _ _ Hseqlk)) in "Hseq".
+      (* [Delete] never touches [tm_arr], so the item-set authority stays *)
       iEval (rewrite -(pool_seq_map_ext p0 pj tv.(yjs.Text.inner') ts (MkTypeModel runsj)
                          Hdompj Htsp Hpj Harrj)) in "Hseq".
       (* the store after the delete, the tombstone state grown by [dels]:
@@ -471,15 +437,9 @@ Proof.
       iModIntro.
       iApply ("HΦ" $! dels).
       iSplitL "Ht His_store His_lb".
-      { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), (tm_arr ts).
-        iFrame "Ht His_store His_hist Hbind His_lb Hfulllb Hdelsunion".
-        iPureIntro. split_and!;
-          [reflexivity | reflexivity
-          | apply union_least;
-              [etrans; [exact Hdeleted_known
-                       | exact (char_ids_mono deleted_items (tm_arr ts) Hdelitems_arr)]
-              | exact Hdelsarr]
-          | exact Hsorted | exact Hmay_insert]. }
+      { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+        iFrame "Ht His_store His_hist Hbind His_lb Hdelsunion".
+        iPureIntro. split_and!; [reflexivity | reflexivity | exact Hsorted | exact Hmay_insert]. }
       (* the transaction after the delete: the record's meaning at the same
          model, this text among the changed types once a char is tombstoned *)
       iSplitL "Hchanges Hstore Hobservers Horigin".

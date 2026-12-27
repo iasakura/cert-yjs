@@ -68,7 +68,7 @@ Lemma wp_Text__Observe (t : loc) (γs : store_names) (γh : history_names)
   {{{ RET #(); is_text_observed γs name γo }}}.
 Proof.
   wp_start as "(Htext & #Hcb & Hobs)".
-  iDestruct "Htext" as (tv text_store parent deleted_items) "Htext". iNamed "Htext".
+  iDestruct "Htext" as (tv text_store parent) "Htext". iNamed "Htext".
   iDestruct "His_store" as "#His_store". iDestruct "Ht" as "#Ht". iDestruct "His_lb" as "#His_lb".
   subst text_store parent.
   wp_auto.

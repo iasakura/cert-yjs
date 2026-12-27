@@ -102,7 +102,7 @@ Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries
 
 (** The abstract codec the deployment runs under (see
     certified_update_message.v). *)
-Context (decode : list u8 -> option (list Input)).
+Context (decode : list u8 -> option (list Input * gset YjsId)).
 Context (encode : list Input -> gset YjsId -> list u8).
 
 (* ===== definitions ======================================================== *)
@@ -252,7 +252,7 @@ Lemma wp_Client__sendUpdate (client_loc : loc) (γs : store_names) (γh : histor
 Proof.
   wp_start as "(#Hclient & Hemitted)".
   iNamed "Hemitted". iRename "Hupdate_certified" into "Hcertified".
-  rename Hupdate_units into Hunits.
+  rename Hupdate_units into Hunits. rename Hupdate_wf into Hwf.
   iNamed "Hclient". iDestruct "Hcodec_pair" as (encoder) "Hcodec_pair". iNamed "Hcodec_pair".
   destruct Hdeploy as [Hprot Htrace].
   wp_auto.
@@ -264,7 +264,7 @@ Proof.
   { move=> struct Hstruct unit Hunit.
     destruct (proj1 (Forall_forall _ _) (Hunits struct Hstruct) unit Hunit) as [Horigin | Hnot];
       [by destruct (Hlocal Horigin) | exact Hnot]. }
-  iDestruct (is_certified_update_message_encode decode encode γh structs deleted Hroundtrip Hfree with "Hcertified")
+  iDestruct (is_certified_update_message_encode decode encode γh structs deleted Hroundtrip Hfree Hwf with "Hcertified")
     as "#Hyprot".
   wp_auto.
   wp_apply (wp_Mutex__Lock with "[$Hsend_lock]"). iIntros "[Hlocked Hcursor]".
@@ -317,7 +317,7 @@ Proof.
     wp_apply (wp_Doc__ApplyEncodedUpdate decode _ s_loc γs γh client_may_insert client_id _ data_slice
                 (DfracOwn 1) data provider_origin ltac:(move=> unit; by left)
                with "[$Hdoc $His_history $Hpin $Hcodec $Hdata $Hyprot]").
-    iIntros (h inputs applied m') "(Hdata & %Hdecoded & #Hgrown & #Haccepts & #Happlied)".
+    iIntros (h inputs applied deleted m') "(Hdata & %Hdecoded & #Hgrown & #Haccepts & #Happlied)".
     wp_auto.
     wp_apply (wp_Client__Report with "[$Hclient $Hrcap]").
     iIntros "Hrcap".

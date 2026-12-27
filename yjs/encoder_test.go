@@ -109,7 +109,7 @@ func TestInsertedStructsSplitAfterRecord(t *testing.T) {
 	txt := doc.GetOrCreateText("root")
 	root := "root"
 	structs := insertedStructsOf(doc, func(tr *Transaction) {
-		tr.applyUpdate([]updateItem{{id: newId(2, 0), parentName: &root, content: []uint16{'a', 'b', 'c'}}})
+		tr.integrateStructs([]updateItem{{id: newId(2, 0), parentName: &root, content: []uint16{'a', 'b', 'c'}}})
 		txt.InsertStringIn(tr, 1, "X")
 	})
 	want := []plainStruct{
@@ -131,7 +131,7 @@ func TestAppendSpanStructsInsideNode(t *testing.T) {
 	doc := NewDoc(1)
 	root := "root"
 	doc.Transact(func(tr *Transaction) {
-		tr.applyUpdate([]updateItem{{id: newId(2, 0), parentName: &root, content: []uint16{'a', 'b', 'c', 'd'}}})
+		tr.integrateStructs([]updateItem{{id: newId(2, 0), parentName: &root, content: []uint16{'a', 'b', 'c', 'd'}}})
 	})
 	s := &doc.store.store
 	structs := s.appendSpanStructs(nil, idSpan{id: newId(2, 1), len: 2})

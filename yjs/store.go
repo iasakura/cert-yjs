@@ -75,7 +75,7 @@ type store struct {
 	// re-drains it. Deliberate container deviation from y-octo (reported):
 	// y-octo keeps per-client queues (Update.structs
 	// ClientMap<VecDeque<Node>>) while this is the decoded flat batch shape
-	// store.applyUpdate already consumes; the flattening preserves each
+	// integrateStructs already consumes; the flattening preserves each
 	// client's clock order (see docs/plan-issue-40-pending.md, section 3).
 	pending []updateItem
 	// pendingDeletes buffers delete spans that were not fully covered when
@@ -571,7 +571,7 @@ func (s *store) deleteNode(it *item) bool {
 //
 // Port of y-octo store::integrate (src/doc/store.rs), with these differences:
 //   - the offset>0 path, which integrates only the part of a struct past the
-//     characters the store already has, is dropped: store.applyUpdate skips a
+//     characters the store already has, is dropped: integrateStructs skips a
 //     struct whose first character is present, where Yjs, yrs and y-octo
 //     integrate the rest of it (Yjs v14.0.0-rc.18 src/structs/Item.js:168;
 //     yrs 0.27.2 src/update.rs:341; y-octo 0.1.0 src/doc/store.rs:423; #207).

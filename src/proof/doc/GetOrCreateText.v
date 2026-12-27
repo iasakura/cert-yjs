@@ -105,11 +105,11 @@ Proof.
     iPersist "Ht".
     wp_auto.
     iApply ("HΦ" $! t).
-    iExists _, (dvv.(yjs.Doc.store')), q, []. iFrame "Ht His_store Hishist Hbindname".
+    iExists _, (dvv.(yjs.Doc.store')), q. iFrame "Ht His_store Hishist Hbindname".
     iSplitR; first done.
     iSplitR; first done.
     iFrame "Hlb0 Hdel0".
-    iPureIntro. split_and!; [apply empty_subseteq | constructor | exact Hmay_insert].
+    iPureIntro. split_and!; [constructor | exact Hmay_insert].
   - (* ---- miss: a fresh empty root was registered; the model already maps
        the unbound name to [[]], so the registry coherence and the clock tie
        transport over the pool with the fresh empty type ---- *)
@@ -158,10 +158,10 @@ Proof.
                (MkStoreState client0 k0 (<[q := []]> locs0) p' bind' pend0 pdel0) ds0)
       with "[Hhist Hacc]" as "Hreplica_history".
     { rewrite /own_replica_history /=. iExists acc.
-      iFrame "Hhist Hacc Hpendcert".
+      iFrame "Hhist Hacc Hbuffercert".
       iPureIntro.
       split_and!; [exact Hclient_is | exact Hhcoh | exact Hregmodel' | exact Hctr'
-                  | exact Hpendroot | exact Hpendbnd | exact Hacccoh | exact Hds_dom]. }
+                  | exact Hpendroot | exact Hpendbnd | exact Hacccoh | exact Hds_coh]. }
     iAssert (own_store (store_of_ref (dvv.(yjs.Doc.store'))) γs γh 1
                (MkStoreState client0 k0 (<[q := []]> locs0) p' bind' pend0 pdel0) ds0 m
                (pool_tombstoned p'))
@@ -175,11 +175,11 @@ Proof.
     iPersist "Ht".
     wp_auto.
     iApply ("HΦ" $! t).
-    iExists _, (dvv.(yjs.Doc.store')), q, []. iFrame "Ht His_store Hishist Hbindname".
+    iExists _, (dvv.(yjs.Doc.store')), q. iFrame "Ht His_store Hishist Hbindname".
     iSplitR; first done.
     iSplitR; first done.
     iFrame "Hlb0 Hdel0".
-    iPureIntro. split_and!; [apply empty_subseteq | constructor | exact Hmay_insert].
+    iPureIntro. split_and!; [constructor | exact Hmay_insert].
 Qed.
 
 End doc_GetText.

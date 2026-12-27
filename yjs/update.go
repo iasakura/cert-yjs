@@ -2,12 +2,14 @@ package yjs
 
 // Decoded, in-memory update of the verified subset (y-octo: doc/codec/update.rs
 // Update + codec/item.rs Item): the Update batch and its updateItem structs.
-// The application loop itself lives in store.applyUpdate (store.go) -- the
-// *verified core* of apply_update, proved by wp_store__applyUpdate in
-// src/proof/store/store.v. Since issue #40 that loop is TOTAL: the batch needs
-// no ordering or causal closure, and structs whose dependencies (origins /
-// own predecessor) have not arrived are buffered in store.pending and drained
-// by later calls, mirroring y-octo's UpdateIterator + DocStore.pending.
+// The application loop itself lives in Transaction.integrateStructs
+// (transaction.go), the *verified core* of apply_update, proved by
+// wp_Transaction__integrateStructs in
+// src/proof/transaction/integrateStructs.v. Since issue #40 that loop is
+// TOTAL: the batch needs no ordering or causal closure, and structs whose
+// dependencies (origins / own predecessor) have not arrived are buffered in
+// store.pending and drained by later calls, mirroring y-octo's UpdateIterator
+// + DocStore.pending.
 //
 // The byte-level v1 decode (Update::read), GC/Skip nodes and Parent::Id /
 // parent_sub remain out of the verified subset. The unverified runtime path for
@@ -19,7 +21,7 @@ package yjs
 // updateItem is one decoded insert struct in the verified subset: an item carrying
 // its id, both sibling origins, its parent info and its string content, a run of
 // one or more UTF-16 code units (y-octo: codec/item.rs Item, as stored in
-// codec/update.rs Update.structs). store.applyUpdate integrates a run as one
+// codec/update.rs Update.structs). integrateStructs integrates a run as one
 // item; the byte decoder (codec.go splitStructs) still hands over one-unit
 // structs. Parent::Id / parent_sub are dropped (root types only, #43).
 type updateItem struct {
@@ -55,9 +57,10 @@ type deleteSpan struct {
 // the delete spans that tombstone already-integrated chars (y-octo:
 // codec/update.rs Update.structs + Update.delete_set). Each struct carries its
 // own parent info, so one update may touch several root types (issue #49).
-// Structs whose dependencies are missing are buffered by store.applyUpdate in
-// store.pending, and spans whose targets have not arrived are buffered in
-// store.pendingDeletes by store.applyDeleteSpans (issue #40 discipline,
+// Structs whose dependencies are missing are buffered by
+// Transaction.integrateStructs in store.pending, and spans whose targets have
+// not arrived are buffered in store.pendingDeletes by
+// Transaction.applyDeleteSpans (issue #40 discipline,
 // issue #133); y-octo's in-update pending_structs / missing_state staging
 // fields are out of the verified subset.
 type Update struct {

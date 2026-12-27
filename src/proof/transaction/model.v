@@ -204,7 +204,7 @@ Proof.
 Qed.
 
 (** The start relation survives a replay of delivered inputs
-    ([store.applyUpdate]): the documents filtered of the batch's chars are
+    ([Transaction.integrateStructs]): the documents filtered of the batch's chars are
     the ones before, and its chars sit above every older char of their
     client. *)
 Lemma transaction_start_replay (m m' : DocModel) (deleted inserted tombstoned : gset YjsId)

@@ -82,3 +82,31 @@ func TestApplyDeleteSpansIdempotentAcrossCalls(t *testing.T) {
 		t.Fatalf("Len() = %d, want 1", got)
 	}
 }
+
+// TestApplySyncUpdateDeletesBeforeInserts: an update that deletes characters
+// this replica has not received yet still deletes them. They are tombstoned in
+// the transaction that integrates them, so neither the text nor its observer
+// ever shows them.
+func TestApplySyncUpdateDeletesBeforeInserts(t *testing.T) {
+	docA := NewDoc(1)
+	docA.GetOrCreateText("root").InsertString(0, "abcd")
+
+	docB := NewDoc(2)
+	txtB := docB.GetOrCreateText("root")
+	r := &recorder{}
+	txtB.Observe(r.callback)
+
+	docB.ApplySyncUpdate(nil, []deleteSpan{{client: 1, clock: 1, length: 2}}, NoOrigin) // "bc"
+	if len(r.deltas) != 1 {
+		t.Fatalf("the delete alone reached the callback %d times, want 0", len(r.deltas)-1)
+	}
+	docB.ApplySyncUpdate(structsOf(docA, "root"), nil, NoOrigin)
+	if len(r.deltas) != 2 {
+		t.Fatalf("the inserts reached the callback %d times, want 1", len(r.deltas)-1)
+	}
+	expectDelta(t, r.deltas[1], insert("ad"))
+	r.check(t, docB, txtB, "after the inserts")
+	if left := len(docB.store.store.pendingDeletes); left != 0 {
+		t.Fatalf("pendingDeletes = %d after the inserts arrived, want 0", left)
+	}
+}

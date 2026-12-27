@@ -162,7 +162,7 @@ func (t *Text) InsertIn(tr *Transaction, index uint64, content []uint16) {
 	// Normalize the position (y-octo: ItemPosition::normalize): when the
 	// index lands inside a multi-unit item, split [left] at the offset so the
 	// insertion point sits on a node boundary. Such items come from runs that
-	// store.applyUpdate integrated as one item; local inserts only create
+	// integrateStructs integrated as one item; local inserts only create
 	// one-unit items.
 	left, right, offset := t.inner.findPos(index)
 	if offset > 0 {

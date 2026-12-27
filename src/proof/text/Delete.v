@@ -70,7 +70,7 @@ Lemma wp_Text__Delete (t : loc) (index len : w64) (γs : store_names) (γh : his
       is_Text t γs γh may_insert name L deleted_ids' ∗ ⌜deleted_ids ⊆ deleted_ids'⌝ }}}.
 Proof.
   wp_start as "#Htext".
-  iPoseProof "Htext" as (tv text_store parent deleted_items) "Hhandle". iNamed "Hhandle".
+  iPoseProof "Htext" as (tv text_store parent) "Hhandle". iNamed "Hhandle".
   subst text_store.
   wp_auto.
   (* the one write, as one transaction: the closure runs [DeleteIn] on the

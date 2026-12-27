@@ -531,7 +531,7 @@ Proof.
     destruct (text_delta_transaction m deleted inserted tombstoned m0 deleted0 entry.1 Hstart Htombstoned_sub Harr) as [Hdeltaeq Hgrows].
     iEval (rewrite Hrm -Hdeltaeq) in "Hdelta".
     iAssert (own_store_data s_loc γs γh c h m pend deleted) with "[Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree]" as "Hstore".
-    { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hpendcert Hbinds". iPureIntro.
+    { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hbuffercert Hbinds". iPureIntro.
       split_and!; [exact Hclientc | exact Hpendroot | exact Hpendbnd | exact Hregmodel | exact Hhcoh | exact Hctr | exact Hacccoh | exact Hdeleted]. }
     iMod (own_store_data_text_snapshot with "Hbind_key Hstore") as "[Hstore #Hsnap]".
     wp_auto.
@@ -604,7 +604,7 @@ Proof.
   iApply "HΦ".
   iAssert (own_store_data s_loc γs γh c h m pend deleted)
     with "[Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree]" as "Hdata".
-  { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hpendcert Hbinds". iPureIntro.
+  { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hbuffercert Hbinds". iPureIntro.
     split_and!; [exact Hclientc | exact Hpendroot | exact Hpendbnd | exact Hregmodel | exact Hhcoh | exact Hctr | exact Hacccoh | exact Hdeleted]. }
   iAssert (own_observers s_loc γs γh 1 m deleted)
     with "[Hobserversf Hobserversmap Hobserversauth Hregagree Hobservers Hupdate_observers]" as "Hobservers'".
@@ -622,6 +622,7 @@ Proof.
   iSplitR; first (iPureIntro; split; [exact Hpend' | exact Hdel']).
   iSplitL "Hcore' Hobservers'"; first iFrame "Hcore' Hobservers'".
   iFrame "Hreplica_history' Horigin Hrecord_store Hinsertf Hinsert Hdeletef Hdelete".
+  iPureIntro. exact Htombstoned_sub.
 Qed.
 
 End transaction_notify.

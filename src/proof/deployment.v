@@ -38,7 +38,7 @@ Local Notation Input := (TId * IntegrateInput (A := A))%type.
 
 (** The abstract codec the deployment runs under (see
     certified_update_message.v). *)
-Context (decode : list u8 -> option (list Input)).
+Context (decode : list u8 -> option (list Input * gset YjsId)).
 
 (* ===== definitions ======================================================== *)
 

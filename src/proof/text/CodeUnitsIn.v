@@ -69,7 +69,7 @@ Lemma wp_Text__CodeUnitsIn (t tr s_loc : loc) (γs : store_names) (γh : history
       own_slice_cap w16 sl (DfracOwn 1) }}}.
 Proof.
   wp_start as "(Htext & Htx)".
-  iDestruct "Htext" as (tv text_store parent deleted_items) "Htext". iNamed "Htext".
+  iDestruct "Htext" as (tv text_store parent) "Htext". iNamed "Htext".
   iDestruct "His_store" as "#His_store". iDestruct "Ht" as "#Ht". iDestruct "His_lb" as "#His_lb".
   subst text_store parent.
   iDestruct "Htx" as (state0 ds0 m0 deleted0) "Htx". iNamed "Htx".
@@ -103,10 +103,10 @@ Proof.
   iApply ("HΦ" $! sl).
   iFrame "Hsl Hslcap".
   iSplitR.
-  { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), deleted_items.
-    iFrame "Ht His_store His_hist Hbind His_lb Hdeleted_lb Hdeleted_items".
+  { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+    iFrame "Ht His_store His_hist Hbind His_lb Hdeleted_lb".
     iPureIntro. split_and!;
-    [reflexivity | reflexivity | exact Hdeleted_known | exact Hsorted | exact Hmay_insert]. }
+    [reflexivity | reflexivity | exact Hsorted | exact Hmay_insert]. }
   iAssert (own_store_data s_loc γs γh c h m pend deleted) with "[-Hobservers Hrecord Horigin]" as "Hstore".
   { iExists client, k, pdel, locs, p, bind, acc. iFrame "∗#". iPureIntro. split_and!;
       [exact Hclientc | exact Hpendroot | exact Hpendbnd | exact Hregmodel | exact Hhcoh

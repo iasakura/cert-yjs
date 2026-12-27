@@ -2478,8 +2478,8 @@ Qed.
     the parent by the spliced run ([auth_gmap_gset_grow]); the fresh run
     is live, so the delete set's tombstone clause needs the one premise
     the store alone cannot supply, [input_char_ids input ## ds]: the
-    replica history's domain bound hands it to the callers, since a fresh
-    id is in no model (reported in the PR per spec-shape "A new conjunct
+    replica history's [delete_set_coh] hands it to a caller whose fresh id
+    is in no model and in no buffered deletion (reported in the PR per spec-shape "A new conjunct
     goes into an existing predicate, or the PR says why not").
     [wp_store__Integrate_state] above stays as the second spec for the
     transaction's own integrate ([wp_Transaction__integrate_state]),
