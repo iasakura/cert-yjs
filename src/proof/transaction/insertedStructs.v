@@ -125,7 +125,7 @@ Proof.
       by rewrite -Hinserted. }
     iExists state, ds, insert_sl, delete_sl. iSplitR; first done.
     iFrame "Hstore Hreplica_history Horigin Htrstore Hinsertf Hdeletef Hdelete".
-    iExists insert_vs. iFrame "Hinsert". done. }
+    iSplitL; last done. iExists insert_vs. iFrame "Hinsert". done. }
   rewrite bool_decide_eq_true_2 //.
   wp_auto.
   rewrite decide_True; last (clear -Hinside Hi; word).
