@@ -63,14 +63,15 @@ REVISED with the wire deletes (issue #133): a received delete set may name
 characters that have not arrived, and the store promises their deletion too, so
 the bound is `delete_set_coh delete_set m buffered := ∀ i ∈ delete_set,
 doc_model_has m i = true ∨ i ∈ buffered`, with `buffered` the ids of the spans in
-`pendingDeletes`. `own_delete_set` also says that every character that has an id
-of the set is tombstoned, whether it was here when the deletion came or arrived
-after it.
+`pendingDeletes`. `own_delete_set` also carries the mirror of section 3, as
+`delete_set_matches`: a character of the document is tombstoned exactly when its
+id is in the set, whether it was here when the deletion came or arrived after it.
 
 ## 3. Coherence: the Deleted bit mirrors the set
 
-`store_inv`'s per-type body gains `deleted_match` (the name from #37's
-earlier draft):
+Built as `delete_set_matches` (store/model.v), stated over the runs of the whole
+store and carried by `own_store_core` and `own_delete_set`. The sketch it comes
+from, `deleted_match` (the name from #37's earlier draft):
 
 ```
 deleted_match delete_set cells :=
@@ -175,9 +176,10 @@ covered by the M2 no-op cell surgery (`split_cells_flatten` etc.).
   where `deleteRange`'s idempotence actually consumes it. Growth-only
   tracking needs no uniqueness: the domain bound is monotone in the pool and
   Delete only ever adds ids of chars it just tombstoned. No Go changes.
-- **D2 (wire deletes, issue #133)**, done. As built, `deleted_match` was not
-  needed: `own_delete_set` carries the direction that the read specifications use
-  (an id of the set is never visible). It was split into two steps so the tree
+- **D2 (wire deletes, issue #133)**, done. The mirror is `delete_set_matches`
+  (section 3), and the read specifications say that the text is the items minus
+  a delete set that has every id the reader knew deleted (`is_text_deletions`,
+  `visible_items_of_tags`). It was split into two steps so the tree
   stays green and the proof work is isolated from the API churn:
   - **D2a**: the `deleteSpan` type and `store.deleteRange` (Go + goose +
     behaviour tests: exact coverage, idempotence, skipping unintegrated

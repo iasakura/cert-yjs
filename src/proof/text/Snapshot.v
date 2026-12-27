@@ -67,7 +67,8 @@ Local Notation DocModel := (gmap TId (list (YjsItem A))).
     guarantee in the network stack's own currency: whoever observed the
     history grow (an applyUpdate postcondition, a server receipt, a
     sync-protocol certificate) can replay that knowledge against a concurrent
-    read. *)
+    read. The deleted tags of the snapshot are membership in a delete set
+    that has every id the handle knew deleted ([is_text_deletions]). *)
 Lemma wp_Text__Snapshot (t : loc) (γs : store_names) (γh : history_names)
     (may_insert : go_string -> w16 -> Prop)
     (c : ClientId) (name : P) (L : list (YjsItem A)) (deleted_ids : gset YjsId)
@@ -80,7 +81,7 @@ Lemma wp_Text__Snapshot (t : loc) (γs : store_names) (γh : history_names)
       own_snapshot_chars sl (DfracOwn 1) model ∗
       ⌜text_snapshot L model⌝ ∗
       (∃ h : list Ev, ⌜h0 `prefix_of` h⌝ ∗ is_text_state γh c h name model) ∗
-      ⌜visible_excludes deleted_ids model⌝ }}}.
+      is_text_deletions γs deleted_ids model }}}.
 Proof.
   wp_start as "(Hpre & #Hpin & #Hlb & Hcap)". iNamed "Hpre".
   iDestruct "His_store" as "#His_store".
@@ -92,9 +93,6 @@ Proof.
   (* this handle's root, in the state the lock handed out: the registry
      authority inside the share answers the handle's binding *)
   iDestruct (ghost_map_lookup with "HtypesAuth Hbind") as %Hbindlk.
-  (* the handle's certificate against the shared authority: the ids it knows
-     deleted are in the store's delete set, so no live character has one *)
-  iDestruct (auth_gset_frag_sub_dq with "Hdelete_set_auth Hdeleted_lb") as %Hdelsub.
   iDestruct (auth_gmap_gset_lookup_dq with "Hseq His_lb") as %(S' & HmS & HLsub).
   rewrite lookup_fmap in HmS. apply fmap_Some in HmS as (tm & Htmp & ->).
   iDestruct (own_store_state_aligned with "Hstate") as %Haligned.
@@ -116,21 +114,17 @@ Proof.
     with "[Hstate Hseq HtypesAuth Hdelete_set_auth Hstate_agree Hobservers]" as "Hstore".
   { rewrite /own_store /own_store_core.
     iFrame "Hstate Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hobservers".
-    iPureIntro. exact Hds_tomb. }
+    iPureIntro. exact Hds_matches. }
+  (* what the read says about deletions: a char of the snapshot is tagged
+     deleted exactly when its id is in the store's delete set, which has the
+     ids the handle knew *)
+  iMod (own_store_text_deletions _ _ _ _ _ _ _ _ _ _ tm Htmp with "Hdeleted_lb Hstore")
+    as "[Hstore #Hdeletions]".
   wp_apply (wp_Store__runlock with "[$His_store $Hrlo $Hstore]").
   iIntros "Hcap".
   wp_auto.
   have Hfst : (runs_model (tm_runs tm)).*1 = tm_arr tm.
   { rewrite runs_model_fst -Harr //. }
-  (* what the read now says about the handle's deleted ids: each such char of
-     the snapshot carries the tombstone bit, so the visible chars exclude it *)
-  have Hexcl : visible_excludes deleted_ids (runs_model (tm_runs tm)).
-  { apply visible_excludes_of_bits => x b Hin Hid.
-    destruct (runs_model_elem_of _ _ _ Hin) as (r & Hr & Hx & ->).
-    have Hrall : r ∈ all_runs (ss_pool state).
-    { apply elem_of_all_runs. exists tv.(yjs.Text.inner'), tm.
-      split; [exact Htmp | exact Hr]. }
-    exact (Hds_tomb r Hrall x Hx (Hdelsub (item_id x) Hid)). }
   (* the walked list is the root's document in [m0], which is the replay of
      the history [h] the read lock certified *)
   have Hroot : (runs_model (tm_runs tm)).*1 = doc_model_get m0 (RootId name).
@@ -141,7 +135,7 @@ Proof.
   { iFrame "Hcap Hsnap".
     iSplitR.
     { iPureIntro. split_and!; rewrite Hfst; [exact HLsub | exact (Harrinv _ _ Htmp) | apply Forall_forall => x Hx; exact (pool_invs_item_fits _ _ _ _ Hpoolinv Htmp Hx)]. }
-    iSplitR; last (iPureIntro; exact Hexcl).
+    iSplitR; last iExact "Hdeletions".
     iExists h. iSplitR; first (iPureIntro; exact Hpref).
     rewrite /is_text_state. iExists m0. iFrame "Hreplay". iPureIntro. exact Hroot. }
   iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').

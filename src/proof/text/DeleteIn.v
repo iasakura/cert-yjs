@@ -89,9 +89,9 @@ Qed.
     M3), then a loop that walks forward tombstoning whole visible runs
     through [wp_Transaction__deleteNode_store] (reading each node's flags, length
     and right link through [own_store_state_node_acc_links]) and splits once
-    more at the range end when the budget ends inside a run; the
-    tombstone-set ghost follows the type's runs across each surgery
-    ([own_delete_set_refine]), the type's [tm_arr] is the same
+    more at the range end when the budget ends inside a run; the ghost
+    delete set takes the ids of the tombstoned chars in one step at the
+    end ([own_delete_set_grow]), the type's [tm_arr] is the same
     throughout (so the auth [Hseq] / counter [Hctr] are preserved), Unlock,
     and return [is_Text t L]. *)
 (** Inside a transaction: the handle learns the tombstoned ids [dels] (chars
@@ -239,9 +239,6 @@ Proof.
       | exact Hpbound | exact (pool_after_delete_refl p0) | reflexivity]. }
   iIntros (v) "[%Hv HQ]". subst v. iNamed "HQ".
   clear Hoff Hlftloc Hrgtloc Hpbound.
-  (* the tombstone-set invariant follows the normalization: a split only
-     refines the live cells (plan-delete-set.md section 3) *)
-  iDestruct (own_delete_set_refine γs m p0 p1 _ (proj1 (proj2 (proj2 Hlr1))) with "Hdelete_set") as "Hdelete_set".
   wp_auto.
   (* Loop invariant: the cursor [q] walks the (possibly re-split) run list
      of this text, tombstoning whole visible runs through [deleteNode]; a
@@ -262,7 +259,10 @@ Proof.
     "Htrp" ∷ tr_ptr ↦ tr ∗
     "Hseq" ∷ own γs.(sn_seq) (● ((λ tm : type_model, (list_to_set (tm_arr tm) : gset (YjsItem A))) <$> p0) : authR (gmapUR loc (gsetUR (YjsItem A)))) ∗
     "Hhist" ∷ own_client_history γh (uint.nat client) h ∗
-    "Hdelete_set" ∷ own_delete_set γs m (all_runs pj) (delete_batch_ids pdel) true ∗
+    (* the delete set waits at the pool [p0] the call found: it takes what
+       the call tombstoned in one step, at the end ([own_delete_set_grow]) *)
+    "Hdelete_set" ∷ own_delete_set γs m (all_runs p0) (delete_batch_ids pdel) true ∗
+    "%Hliverefj" ∷ ⌜live_refine p0 pj⌝ ∗
     "HtypesAuth" ∷ ghost_map_auth γs.(sn_types) 1 bind ∗
     "%Hpj" ∷ ⌜pj !! tv.(yjs.Text.inner') = Some (MkTypeModel runsj)⌝ ∗
     "%Hlj" ∷ ⌜locsj !! tv.(yjs.Text.inner') = Some lsj⌝ ∗
@@ -283,7 +283,7 @@ Proof.
     repeat (rewrite decide_True; last reflexivity).
     rewrite ?(right_id_L (∅ : gset YjsId) (∪)) ?(right_id_L (∅ : gset loc) (∪)).
     iFrame "s cur remaining Hruns Hchanges tr Hseq Hhist Hdelete_set HtypesAuth".
-    iPureIntro. split_and!; [exact Hp1 | exact Hl1 | exact Hdomp1 | exact Hdoml1 | |
+    iPureIntro. split_and!; [exact (proj1 (proj2 (proj2 Hlr1))) | exact Hp1 | exact Hl1 | exact Hdomp1 | exact Hdoml1 | |
       move=> i Hi; exfalso; exact (not_elem_of_empty i Hi) | exact (empty_subseteq _) | exact Htomb1
       | apply disjoint_empty_l | exact Hpb1].
     destruct (proj1 Hlr1 tv.(yjs.Text.inner') (MkTypeModel runs1) Hp1) as (tm0 & Htm0 & Harr0).
@@ -318,7 +318,8 @@ Proof.
         rewrite /char_ids elem_of_list_to_set list_elem_of_fmap in Hi'.
         destruct Hi' as (x & -> & Hx).
         exists (RootId name), x. split; [rewrite Hmt; exact Hx | reflexivity]. }
-      iMod (own_delete_set_grow γs m pj dels _ Hpoolj Hdelsdom Hdelstomb with "Hdelete_set")
+      have Honly : pool_tombstoned pj ⊆ pool_tombstoned p0 ∪ dels by rewrite Htombj.
+      iMod (own_delete_set_grow γs m p0 pj dels _ Hpoolj Hliverefj Hdelsdom Hdelstomb Honly with "Hdelete_set")
         as "[Hdelete_set #Hdelslb]".
       iDestruct (is_delete_set_lb_union with "Hdeleted_lb Hdelslb") as "#Hdelsunion".
       (* [Delete] never touches [tm_arr], so the item-set authority stays *)
@@ -410,7 +411,8 @@ Proof.
         rewrite /char_ids elem_of_list_to_set list_elem_of_fmap in Hi'.
         destruct Hi' as (x & -> & Hx).
         exists (RootId name), x. split; [rewrite Hmt; exact Hx | reflexivity]. }
-      iMod (own_delete_set_grow γs m pj dels _ Hpoolj Hdelsdom Hdelstomb with "Hdelete_set")
+      have Honly : pool_tombstoned pj ⊆ pool_tombstoned p0 ∪ dels by rewrite Htombj.
+      iMod (own_delete_set_grow γs m p0 pj dels _ Hpoolj Hliverefj Hdelsdom Hdelstomb Honly with "Hdelete_set")
         as "[Hdelete_set #Hdelslb]".
       iDestruct (is_delete_set_lb_union with "Hdeleted_lb Hdelslb") as "#Hdelsunion".
       (* [Delete] never touches [tm_arr], so the item-set authority stays *)
@@ -506,7 +508,7 @@ Proof.
     iFrame "Ht His_lb HΦ". iExists (S q), rem, locsj, pj, lsj, runsj, dels.
     iFrame "Hsp Hrem Hruns Hchanges Htrp Hseq Hhist Hdelete_set HtypesAuth".
     rewrite Hnextq -Haccright. iFrame "Hcur".
-    iPureIntro. split_and!; [exact Hpj | exact Hlj | exact Hdompj | exact Hdomlj | exact Harrj
+    iPureIntro. split_and!; [exact Hliverefj | exact Hpj | exact Hlj | exact Hdompj | exact Hdomlj | exact Harrj
       | exact Hdelstomb | exact Hdelsarr | exact Htombj | exact Hdelsfresh | lia].
   - (* visible node: spend the whole run, or split at the range end first *)
     simpl negb. wp_auto.
@@ -609,12 +611,9 @@ Proof.
       iFrame "Hsp Hrem Hruns Hchanges Htrp Hseq Hhist HtypesAuth".
       have Hnext2 : loc_at ls2 (Z.of_nat (S q)) = loc_at ls2 (Z.of_nat q + 1) by (f_equal; lia).
       rewrite Hnext2 -Haccright0. iFrame "Hcur".
-      (* the tombstone-set invariant across this step: both surgeries only
-         refine the live cells *)
-      iSplitL "Hdelete_set".
-      { iApply (own_delete_set_refine with "Hdelete_set").
-        exact (proj1 (proj2 (proj2 Hstep))). }
+      iFrame "Hdelete_set".
       iPureIntro. split_and!.
+      * exact (live_refine_trans _ _ _ Hliverefj (proj1 (proj2 (proj2 Hstep)))).
       * apply lookup_insert_eq.
       * apply lookup_insert_eq.
       * move=> q' Hne. rewrite lookup_insert_ne //. exact (Hdompj q' Hne).
@@ -682,12 +681,9 @@ Proof.
         (dels ∪ char_ids (run_items rq)).
       iFrame "Hsp Hrem Hruns Hchanges Htrp Hseq Hhist HtypesAuth".
       rewrite Hnextq -Haccright0. iFrame "Hcur".
-      (* the tombstone-set invariant across this step: a flip only turns bits
-         ON, so the live cells refine *)
-      iSplitL "Hdelete_set".
-      { iApply (own_delete_set_refine with "Hdelete_set").
-        exact (proj1 (proj2 (proj2 Hstep))). }
+      iFrame "Hdelete_set".
       iPureIntro. split_and!.
+      * exact (live_refine_trans _ _ _ Hliverefj (proj1 (proj2 (proj2 Hstep)))).
       * apply lookup_insert_eq.
       * exact Hlj.
       * move=> q' Hne. rewrite lookup_insert_ne //. exact (Hdompj q' Hne).

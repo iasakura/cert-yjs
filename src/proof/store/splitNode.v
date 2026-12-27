@@ -976,7 +976,7 @@ Qed.
     returned whole ([own_store]). A split is a model no-op (the split run
     flattens to the same document, [split_runs_flatten]), so the item-set
     authority does not move ([pool_item_sets_eq]); live chars refine
-    ([pool_after_split]), so the delete set's tombstone clause survives;
+    ([pool_after_split]), and no deleted bit moves, so the bits still match the delete set;
     the observers' told state passes through.
     [wp_store__splitNode_state] above stays as the second spec for the
     private update paths (the [Text.InsertIn] / [Text.DeleteIn] loops and
@@ -1015,21 +1015,21 @@ Proof using Type*.
     := pool_after_split_of_split_runs p parent tm k (uint.nat diff) r Hp Hr (Hwfall r Hrmem) Hdiff.
   destruct Hsplit as (Hpres & Hdom & _ & _ & _ & _ & Hlr & _).
   have Hfmap := pool_item_sets_eq p p' Hpres Hdom.
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs p')
-    := delete_set_tombstoned_refine ds p p' Hlr Hds_tomb.
+  have Hds_matches' : delete_set_matches ds ∅ (all_runs p')
+    := delete_set_matches_refine ds p p' Hlr (pool_tombstoned_split p parent tm k (uint.nat diff) r Hp Hr) Hds_matches.
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro.
   iApply "HΦ".
   iSplitL; last (iPureIntro; exact Hfresh).
   rewrite /own_store /own_store_core /= Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 (** [store.splitAtAndGetLeft], the public form (issue #219): the same
     closure over [own_store]; the step weakens to [pool_after_split]
     ([pool_split_step_of_left] / [pool_after_split_of_split_step]), which
-    carries what the authority and the tombstone clause transport
+    carries what the authority and the match with the delete set transport
     along. *)
 Lemma wp_store__splitAtAndGetLeft (s : loc) (γs : store_names) (γh : history_names)
     (idv : yjs.id.t) (parent : loc) (tm : type_model) (ls : list loc) (k : nat) (r : ItemRun) (lc : loc)
@@ -1060,15 +1060,18 @@ Proof using Type*.
              (ex_intro _ tm (conj Hp Hr)) Hcov Hstep). }
   destruct Hpas as (Hpres & Hdom & _ & _ & _ & _ & Hlr & _).
   have Hfmap := pool_item_sets_eq p p' Hpres Hdom.
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs p')
-    := delete_set_tombstoned_refine ds p p' Hlr Hds_tomb.
+  have Hds_matches' : delete_set_matches ds ∅ (all_runs p').
+  { apply (delete_set_matches_refine ds p p' Hlr); [| exact Hds_matches].
+    apply (pool_tombstoned_split_step p locs parent k p' locs').
+    exact (pool_split_step_of_left p locs parent k (toYjsId idv) p' locs' r
+             (ex_intro _ tm (conj Hp Hr)) Hcov Hstep). }
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro.
   iApply "HΦ".
   iSplitL; last (iPureIntro; exact Hstep).
   rewrite /own_store /own_store_core /= Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 (** [store.splitAtAndGetRight], the public form (issue #219): as the left
@@ -1102,15 +1105,18 @@ Proof using Type*.
              (ex_intro _ tm (conj Hp Hr)) Hcov Hstep). }
   destruct Hpas as (Hpres & Hdom & _ & _ & _ & _ & Hlr & _).
   have Hfmap := pool_item_sets_eq p p' Hpres Hdom.
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs p')
-    := delete_set_tombstoned_refine ds p p' Hlr Hds_tomb.
+  have Hds_matches' : delete_set_matches ds ∅ (all_runs p').
+  { apply (delete_set_matches_refine ds p p' Hlr); [| exact Hds_matches].
+    apply (pool_tombstoned_split_step p locs parent k p' locs').
+    exact (pool_split_step_of_right p locs parent k (toYjsId idv) l p' locs' r
+             (ex_intro _ tm (conj Hp Hr)) Hcov Hstep). }
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro.
   iApply "HΦ".
   iSplitL; last (iPureIntro; exact Hstep).
   rewrite /own_store /own_store_core /= Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 End store_update.

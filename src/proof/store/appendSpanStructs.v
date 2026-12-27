@@ -919,7 +919,7 @@ Proof using Type*.
   iIntros (result_slice appended) "(Hstate & Hstructs & %Happended)".
   iApply "HΦ". iFrame "Hstructs". iSplitL.
   { iFrame "Hstate Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-    iPureIntro. exact Hds_tomb. }
+    iPureIntro. exact Hds_matches. }
   iPureIntro. exact Happended.
 Qed.
 

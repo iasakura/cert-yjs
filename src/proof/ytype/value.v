@@ -6,9 +6,13 @@
       sequence [list (YjsItem A * bool)] (each document item paired with its
       tombstone bit) and the string they spell, the read API's snapshot
       content (issue #125).
+    - [deleted_tags_match delete_set m]: [m] tags a char deleted exactly when
+      its id is in [delete_set], the delete-side guarantee of a read: the
+      visible items are the items minus the delete set
+      ([visible_items_of_tags]).
     - [visible_excludes deleted_ids m]: none of the ids a reader knows
-      deleted is among [m]'s visible chars ([visible_excludes_of_bits] reads
-      it off the tombstone bits), the delete-side guarantee of a read.
+      deleted is among [m]'s visible chars, what the guarantee says of the
+      ids a handle already knew ([visible_excludes_of_tags]).
     - [find_pos]: what [yType.findPos] resolves an index to (the cursor
       into the run list, the node addresses off the address list, the offset
       inside the run before the cursor).
@@ -76,11 +80,17 @@ Definition snapshot_char (p : YjsItem A * bool) : yjs.SnapshotChar.t :=
 Definition snapshot_chars (m : list (YjsItem A * bool)) : list yjs.SnapshotChar.t :=
   snapshot_char <$> m.
 
+(** [deleted_tags_match delete_set m]: a char of the snapshot [m] is tagged
+    deleted exactly when its id is in [delete_set]. So the visible chars are
+    the snapshot's items minus the delete set ([visible_items_of_tags]):
+    none with an id of the delete set is shown, and none is hidden for any
+    other reason. *)
+Definition deleted_tags_match (delete_set : gset YjsId) (m : list (YjsItem A * bool)) : Prop :=
+  ∀ x b, (x, b) ∈ m -> b = bool_decide (item_id x ∈ delete_set).
+
 (** [visible_excludes deleted_ids m]: none of the ids the reader knows deleted
     is among the snapshot's visible chars, so [visible_string m] does not
-    spell them. What a read adds for a handle that has deleted: the ids its
-    [is_delete_set_lb] certificate names are gone from what the read
-    returns. *)
+    spell them. *)
 Definition visible_excludes (deleted_ids : gset YjsId) (m : list (YjsItem A * bool)) : Prop :=
   ∀ x, x ∈ visible_items m -> item_id x ∉ deleted_ids.
 
@@ -106,17 +116,26 @@ Definition skip_deleted (runs : list ItemRun) (p p' : nat) : Prop :=
   (∀ i r, (p <= i < p')%nat -> runs !! i = Some r -> run_deleted r = true) ∧
   (∀ r, runs !! p' = Some r -> run_deleted r = false).
 
-(** Read [visible_excludes] off the tombstone bits: a char whose id the reader
-    knows deleted carries the bit, so the visible filter drops it. *)
-Lemma visible_excludes_of_bits (deleted_ids : gset YjsId) (m : list (YjsItem A * bool)) :
-  (∀ x b, (x, b) ∈ m -> item_id x ∈ deleted_ids -> b = true) ->
+(** The tags are the delete set: what a read shows is its items minus the
+    delete set. *)
+Lemma visible_items_of_tags (delete_set : gset YjsId) (m : list (YjsItem A * bool)) :
+  deleted_tags_match delete_set m ->
+  visible_items m = filter (λ x : YjsItem A, item_id x ∉ delete_set) m.*1.
+Proof.
+  rewrite /visible_items. elim: m => [// | [x b] m IH] Htags.
+  have Hx : b = bool_decide (item_id x ∈ delete_set) by apply Htags; left.
+  have Hm : deleted_tags_match delete_set m by move=> y c Hy; apply Htags; right.
+  rewrite fmap_cons [in RHS]filter_cons -(IH Hm) filter_cons. subst b. simpl.
+  case_bool_decide as Hin; case_decide as Hshown; case_decide as Hout; done.
+Qed.
+
+(** What the tags say of the ids a handle already knew deleted. *)
+Lemma visible_excludes_of_tags (deleted_ids delete_set : gset YjsId) (m : list (YjsItem A * bool)) :
+  deleted_ids ⊆ delete_set -> deleted_tags_match delete_set m ->
   visible_excludes deleted_ids m.
 Proof.
-  move=> Hbits x Hx Hid.
-  rewrite /visible_items in Hx.
-  apply list_elem_of_fmap in Hx as ([y b] & Heq & Hmem). simpl in Heq. subst y.
-  apply list_elem_of_filter in Hmem as [Hb Hmem]. simpl in Hb.
-  have Hb' := Hbits x b Hmem Hid. congruence.
+  move=> Hsub Htags x. rewrite (visible_items_of_tags _ _ Htags).
+  move=> /list_elem_of_filter [Hnot _] Hin. exact (Hnot (Hsub _ Hin)).
 Qed.
 
 Lemma visible_items_app (m1 m2 : list (YjsItem A * bool)) :

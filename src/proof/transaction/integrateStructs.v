@@ -2610,13 +2610,13 @@ Proof using Type*.
   { apply (accepted_coh_applyUpdate acc h _ pend rest' Hacccoh Hdids).
     move=> x Hx. apply input_accounted_id, Hnoloss, elem_of_app. by left. }
   (* the delete set transports across the apply: its coherence follows the
-     replay, and the tombstone clause follows the pool refinement the store
+     replay, and the match with the deleted bits follows the pool refinement the store
      op reports (old live chars, or chars this apply just integrated, whose
      deletion may be in the buffer) *)
   have Hmono' : ∀ i, doc_model_has m i = true -> doc_model_has m' i = true
     := λ i, docm_has_mono m m' i (ValidReplay_mem (expand_inputs applied) m m' Hvr).
   iDestruct (own_delete_set_apply γs m m' (all_runs p) (all_runs p') _
-               Hmono' Halrp with "Hdelete_set") as "Hdelete_set".
+               Hmono' Halrp Htomb' with "Hdelete_set") as "Hdelete_set".
   set (changed' := changed ∪ bound_names bind' changed_locs').
   have Hnames : ∀ q, q ∈ changed_locs' -> ∃ nm, nm ∈ changed' ∧ bind' !! nm = Some q.
   { move=> q Hq. destruct (Hmarks' q Hq) as [Hold | (nm & x & Hb & _ & _)].

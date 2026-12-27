@@ -73,7 +73,9 @@ Local Notation DocModel := (gmap TId (list (YjsItem A))).
     threaded and returned; [is_Text] is preserved. Like [wp_Text__CodeUnits],
     the caller brings a prefix certificate of this replica's op history and
     the counted snapshot contains one item per delivered insert of the prefix
-    targeting this root (a caller with no such knowledge passes [h0 = []]). *)
+    targeting this root (a caller with no such knowledge passes [h0 = []]).
+    Of the snapshot, [Len] counts the characters that are not in the delete
+    set ([is_text_deletions]). *)
 Lemma wp_Text__Len (t : loc) (γs : store_names) (γh : history_names)
     (may_insert : go_string -> w16 -> Prop)
     (c : ClientId) (name : P) (L : list (YjsItem A)) (deleted_ids : gset YjsId)
@@ -85,7 +87,7 @@ Lemma wp_Text__Len (t : loc) (γs : store_names) (γh : history_names)
       is_Text t γs γh may_insert name L deleted_ids ∗ own_read_cap γs ∗
       ⌜n = W64 (length (visible_items model))⌝ ∗
       ⌜text_snapshot L model⌝ ∗ ⌜history_reflected h0 name model⌝ ∗
-      ⌜visible_excludes deleted_ids model⌝ }}}.
+      is_text_deletions γs deleted_ids model }}}.
 Proof.
   wp_start as "(Hpre & #Hpin & #Hlb & Hcap)". iNamed "Hpre".
   iDestruct "His_store" as "#His_store".
@@ -100,9 +102,6 @@ Proof.
   (* this handle's root, in the state the lock handed out: the registry
      authority inside the share answers the handle's binding *)
   iDestruct (ghost_map_lookup with "HtypesAuth Hbind") as %Hbindlk.
-  (* the handle's certificate against the shared authority: the ids it knows
-     deleted are in the store's delete set, so no live character has one *)
-  iDestruct (auth_gset_frag_sub_dq with "Hdelete_set_auth Hdeleted_lb") as %Hdelsub.
   iDestruct (auth_gmap_gset_lookup_dq with "Hseq His_lb") as %(S' & HmS & HLsub).
   rewrite lookup_fmap in HmS. apply fmap_Some in HmS as (tm & Htmp & ->).
   iDestruct (own_store_state_aligned with "Hstate") as %Haligned.
@@ -122,30 +121,25 @@ Proof.
     with "[Hstate Hseq HtypesAuth Hdelete_set_auth Hstate_agree Hobservers]" as "Hstore".
   { rewrite /own_store /own_store_core.
     iFrame "Hstate Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hobservers".
-    iPureIntro. exact Hds_tomb. }
+    iPureIntro. exact Hds_matches. }
+  (* what the read says about deletions: a char of the snapshot is tagged
+     deleted exactly when its id is in the store's delete set, which has the
+     ids the handle knew *)
+  iMod (own_store_text_deletions _ _ _ _ _ _ _ _ _ _ tm Htmp with "Hdeleted_lb Hstore")
+    as "[Hstore #Hdeletions]".
   wp_apply (wp_Store__runlock with "[$His_store $Hrlo $Hstore]").
   iIntros "Hcap".
   wp_auto.
   have Hfst : (runs_model (tm_runs tm)).*1 = tm_arr tm.
   { rewrite runs_model_fst //. }
-  (* what the read now says about the handle's deleted ids: each such char of
-     the snapshot carries the tombstone bit, so the visible chars exclude it *)
-  have Hexcl : visible_excludes deleted_ids (runs_model (tm_runs tm)).
-  { apply visible_excludes_of_bits => x b Hin Hid.
-    destruct (runs_model_elem_of _ _ _ Hin) as (r & Hr & Hx & ->).
-    have Hrall : r ∈ all_runs (ss_pool state).
-    { apply elem_of_all_runs. exists tv.(yjs.Text.inner'), tm.
-      split; [exact Htmp | exact Hr]. }
-    exact (Hds_tomb r Hrall x Hx (Hdelsub (item_id x) Hid)). }
   iApply ("HΦ" $! _ (runs_model (tm_runs tm))).
   iSplitR "Hcap"; last first.
-  { iFrame "Hcap". iPureIntro. split_and!.
+  { iFrame "Hcap". iSplitR; last (iSplitR; last (iSplitR; last iExact "Hdeletions")); iPureIntro.
     - rewrite Hlen runs_visible_model //.
     - split_and!; rewrite Hfst; [exact HLsub | exact (Harrinv _ _ Htmp) | apply Forall_forall => x Hx; exact (pool_invs_item_fits _ _ _ _ Hpoolinv Htmp Hx)].
     - apply (delivered_reflected_at_root h0 m0 name _ Hdeliv).
       rewrite Hfst. symmetry.
-      exact (proj1 Hregmodel name tv.(yjs.Text.inner') tm Hbindlk Htmp).
-    - exact Hexcl. }
+      exact (proj1 Hregmodel name tv.(yjs.Text.inner') tm Hbindlk Htmp). }
   iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
   iFrame "Ht His_store His_hist Hbind His_lb Hdeleted_lb".
   iPureIntro. split_and!;

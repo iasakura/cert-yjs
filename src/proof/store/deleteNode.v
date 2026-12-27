@@ -172,9 +172,9 @@ Qed.
 (** [store.deleteNode], the public form (issue #219): the store taken and
     returned whole ([own_store]), the addressed run's bit flipped and
     every other field untouched. A flip changes no document ([tm_arr]
-    survives the flip, so the item-set authority does not move) and only
-    strengthens the tombstone clause; the observers' told state passes
-    through untouched. [wp_store__deleteNode_pool] above stays as the
+    survives the flip, so the item-set authority does not move), and the
+    flipped run's ids join the store's delete set; the observers' told state
+    passes through untouched. [wp_store__deleteNode_pool] above stays as the
     second spec for the delete loops ([transaction.deleteRange]), which
     flip run after run under one open borrow of the pool, where this
     form cannot apply. *)
@@ -191,7 +191,7 @@ Lemma wp_store__deleteNode (s : loc) (γs : store_names) (γh : history_names)
       own_store s γs γh 1
         (state <| ss_pool := <[parent := MkTypeModel (<[k := flip_run r]> (tm_runs tm))]>
                              (ss_pool state) |>)
-        ds m0 deleted0 }}}.
+        (ds ∪ char_ids (run_items r)) m0 deleted0 }}}.
 Proof using Type*.
   move=> Hls Hp Hlk Hrk.
   iIntros (Φ) "(#Hpkg & Hstore) HΦ".
@@ -232,8 +232,10 @@ Proof using Type*.
       do 2 f_equal. rewrite /tm' /tm_arr /=.
       exact (runs_flatten_flip_run (tm_runs tm) k r Hrk).
     - rewrite !lookup_fmap lookup_insert_ne //. }
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs (<[parent := tm']> p))
-    := delete_set_tombstoned_flip ds p parent tm k r Hp Hrk Hds_tomb.
+  (* the flipped run's ids join the store's delete set *)
+  have Hds_matches' : delete_set_matches (ds ∪ char_ids (run_items r)) ∅ (all_runs (<[parent := tm']> p))
+    := delete_set_matches_flip ds p parent tm k r Hrpi Hp Hrk Hds_matches.
+  iMod (auth_gset_grow _ ds (char_ids (run_items r)) with "Hdelete_set_auth") as "[Hdelete_set_auth _]".
   (* the whole-state agreement moves with the flip *)
   iMod (state_frag_update γs
           (MkStoreState client0 k0 locs (<[parent := tm']> p) bind pend pdel)
@@ -242,7 +244,7 @@ Proof using Type*.
   iApply "HΦ".
   rewrite /own_store /own_store_core /= Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-  iSplitL; last (iPureIntro; exact Hds_tomb').
+  iSplitL; last (iPureIntro; exact Hds_matches').
   iSplitL; last (iPureIntro; split_and!; [exact Hrpi' | exact Hreg' | exact Hcontig']).
   rewrite /own_store_fields /=.
   iFrame "Hclient Hclock HdeletedSet Hregistry Htypes Hpending Hpdeletes".

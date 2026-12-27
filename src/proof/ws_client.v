@@ -218,7 +218,7 @@ Proof.
   iNamed "Hclient". destruct Hdeploy as [Hprot Htrace].
   wp_auto.
   wp_apply (wp_Text__Snapshot _ γs γh _ client_id _ [] ∅ [] with "[$Htext $Hpin $Hhistory_lb $Hrcap]").
-  iIntros (chars_sl model) "(_ & Hrcap & Hchars & %Hsnap & Hstate & %Hexcl)".
+  iIntros (chars_sl model) "(_ & Hrcap & Hchars & %Hsnap & Hstate & _)".
   wp_auto.
   wp_apply (wp_EncodeReport _ chars_sl (DfracOwn 1) model with "[$Hchars]").
   iIntros (report_sl) "[Hchars Hreport]".

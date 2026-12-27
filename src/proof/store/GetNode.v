@@ -686,7 +686,7 @@ Proof using Type*.
   iApply "HΦ".
   iSplitL; last (iPureIntro; exact Hfact).
   iFrame "Hstate Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-  iPureIntro. exact Hds_tomb.
+  iPureIntro. exact Hds_matches.
 Qed.
 
 End store_update.

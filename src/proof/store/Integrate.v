@@ -2476,7 +2476,7 @@ Qed.
     returned whole ([own_store]). The splice adds exactly the input's
     chars ([run_denotes_char_ids]), so the item-set authority grows at
     the parent by the spliced run ([auth_gmap_gset_grow]); the fresh run
-    is live, so the delete set's tombstone clause needs the one premise
+    is live, so the match of the deleted bits with the delete set needs the one premise
     the store alone cannot supply, [input_char_ids input ## ds]: the
     replica history's [delete_set_coh] hands it to a caller whose fresh id
     is in no model and in no buffered deletion (reported in the PR per spec-shape "A new conjunct
@@ -2552,7 +2552,7 @@ Proof using Type*.
              = ((λ tm0, (list_to_set (tm_arr tm0) : gset (YjsItem A))) <$> (<[parent := MkTypeModel runs']> p)).
   { rewrite fmap_insert. f_equal.
     rewrite /tm_arr /= (runs_integrate_splice_at_flatten idx (tm_runs tm) runs' run arr' Hsp0) //. }
-  (* tombstone clause: the fresh run is live and its ids are outside ds *)
+  (* the deleted bits still match: the fresh run is live and its ids are outside ds *)
   have Hperm2 : all_runs (<[parent := MkTypeModel runs']> p) ≡ₚ all_runs p ++ [MkItemRun run false].
   { have Hcons : all_runs (<[parent := MkTypeModel runs']> p) ≡ₚ MkItemRun run false :: all_runs p.
     { rewrite Hruns'eq (all_runs_insert p parent tm _ Hpl) /= (all_runs_lookup p parent tm Hpl).
@@ -2564,16 +2564,16 @@ Proof using Type*.
     have Hinc : item_id y ∈ char_ids run.
     { rewrite /char_ids elem_of_list_to_set. apply list_elem_of_fmap. by exists y. }
     rewrite Hcids in Hinc. exact (Hdisj (item_id y) Hinc Hin). }
-  have Hds_tomb' := delete_set_tombstoned_snoc ds (all_runs p)
+  have Hds_matches' := delete_set_matches_snoc ds (all_runs p)
                       (all_runs (<[parent := MkTypeModel runs']> p)) (MkItemRun run false)
-                      Hperm2 Hfreshids Hds_tomb.
+                      Hperm2 eq_refl Hfreshids Hds_matches.
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro. iApply ("HΦ" $! runs' ls' run).
   iSplitL; last (iPureIntro; split_and!;
     [exact Hinv' | exists idx; split; [exact Hsp0 | exact Hls'eq] | exact Hden]).
   rewrite /own_store /own_store_core /= -Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 End store_integrate.

@@ -361,7 +361,7 @@ Proof.
     simpl in Hls'. rewrite Hl1 in Hls'. injection Hls' as <-. exact Hlen'. }
   (* the tombstone-set invariant follows the normalization: a split only
      refines the live cells (plan-delete-set.md section 3) *)
-  iDestruct (own_delete_set_refine γs m p0 p1 _ (proj1 (proj2 (proj2 Hlr1))) with "Hdelete_set") as "Hdelete_set".
+  iDestruct (own_delete_set_refine γs m p0 p1 _ (proj1 (proj2 (proj2 Hlr1))) Htomb1 with "Hdelete_set") as "Hdelete_set".
   (* [client := s.client] *)
   iDestruct (own_store_state_client_acc with "Hruns") as "[Hclient Hclientback]".
   iEval (simpl) in "Hclient".
@@ -915,7 +915,7 @@ Proof.
         by rewrite Hid /newItem /in_id1 /=.
       have := (proj1 Hctr) q tq x Hq Hx Hxcl.
       rewrite Hid /newItem /in_id1 /=. rewrite Hclocknit. lia. }
-    iDestruct (own_delete_set_snoc γs m _ _ (MkItemRun [newItem] false) _ Hac_ds Hfresh_ds
+    iDestruct (own_delete_set_snoc γs m _ _ (MkItemRun [newItem] false) _ Hac_ds eq_refl Hfresh_ds
                  with "Hdelete_set") as "Hdelete_set".
     (* the record after this char: the run so far plus this char, and this
        text marked (whether or not it already was) *)

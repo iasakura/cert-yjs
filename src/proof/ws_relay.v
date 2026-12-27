@@ -680,7 +680,7 @@ Proof.
     iNamed "Hroot".
     wp_auto.
     wp_apply (wp_Text__Snapshot t γs γh _ c name [] ∅ _ with "[$Htext $Hpin $Hlb $Hrcap]").
-    iIntros (chars_sl model) "(_ & Hrcap & Hchars & %Hsnap & Hstate & %Hexcl)".
+    iIntros (chars_sl model) "(_ & Hrcap & Hchars & %Hsnap & Hstate & _)".
     wp_auto.
     wp_apply (wp_EncodeReport name chars_sl (DfracOwn 1) model with "[$Hchars]").
     iIntros (report_sl) "[Hchars Hreport]".

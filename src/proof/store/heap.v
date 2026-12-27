@@ -31,7 +31,7 @@
       [own_store_data] is the lock layer's closure of [own_store_state] over the
       public model; [own_store_core] (what every store method preserves:
       the state with the client pin, the item-set, registry and delete-set
-      authorities with the tombstone clause) and [own_replica_history] (what
+      authorities, the deleted bits being the delete set) and [own_replica_history] (what
       only the lock's holder re-establishes: the history with its
       coherences, the counter tie, the accepted set, the pending
       certificates, the delete set's coherence) are its issue #219
@@ -39,15 +39,16 @@
       corollaries [own_store_data_build] / [own_store_data_split] that
       the lock wrappers' callers convert with;
       [own_store_core_registry_coh] reads the registry coherence off the
-      core and [own_store_bound_root_lb] mints a bound root's empty
-      item-set lower bound off the public store.
+      core, [own_store_text_deletions] reads what the delete set says of
+      one type's characters ([is_text_deletions], the deletion half of a
+      read's postcondition), and [own_store_bound_root_lb] mints a bound
+      root's empty item-set lower bound off the public store.
     - the ghost delete set: [is_delete_set_lb] (the persistent lower bound that
       a delete and a received update hand out) and [own_delete_set] (its
-      authority, with the coherence with the document and the buffered
-      deletions and the tombstone clause that make the bound mean
-      something), with its transports ([own_delete_set_refine] / [_snoc] /
-      [_apply] / [_insert]) and the two laws that grow it,
-      [own_delete_set_grow] and [own_delete_set_sweep].
+      authority, coherent with the document and the buffered deletions, the
+      deleted bits of the runs being the set), with its transports
+      ([own_delete_set_refine] / [_snoc] / [_apply] / [_insert]) and the two
+      laws that grow it, [own_delete_set_grow] and [own_delete_set_sweep].
     - the lock body (issue #219 M4): [tie_store] (the core at the readers'
       complement fraction [frac_of n] beside the replica history) and
       [tie_body], with [frac_of] the RWMutex reader-count accounting
@@ -575,36 +576,88 @@ Proof. iApply auth_gset_frag_union. Qed.
 Lemma is_delete_set_lb_empty (γs : store_names) : ⊢ |==> is_delete_set_lb γs ∅.
 Proof. iApply auth_gset_frag_empty. Qed.
 
+(** [is_text_deletions γs known s]: what a read certifies about the deleted
+    tags of its snapshot [s], for a reader that knew the ids [known] deleted:
+    there is a lower bound of the store's delete set that has [known], and
+    [s] tags a character deleted exactly when its id is in it
+    ([deleted_tags_match]). So the text read is the items of [s] minus that
+    set ([visible_items_of_tags]). The delete set's counterpart of
+    [is_text_state], which fixes the items and not the tags. Persistent. *)
+Definition is_text_deletions (γs : store_names) (known : gset YjsId)
+    (s : list (YjsItem A * bool)) : iProp Σ :=
+  ∃ delete_set : gset YjsId,
+    "%Htext_deletions_known" ∷ ⌜known ⊆ delete_set⌝ ∗
+    "#Htext_deletions_lb" ∷ is_delete_set_lb γs delete_set ∗
+    "%Htext_deletions_tags" ∷ ⌜deleted_tags_match delete_set s⌝.
+
+#[global] Instance is_text_deletions_persistent γs known s :
+  Persistent (is_text_deletions γs known s).
+Proof. apply _. Qed.
+
+(** The ids a snapshot tags deleted are in the store's delete set. *)
+Lemma is_text_deletions_deleted_ids (γs : store_names) (known : gset YjsId)
+    (s : list (YjsItem A * bool)) :
+  is_text_deletions γs known s -∗ is_delete_set_lb γs (snapshot_deleted_ids s).
+Proof.
+  iIntros "H". iNamed "H". iApply (auth_gset_frag_mono with "Htext_deletions_lb").
+  move=> i /elem_of_snapshot_deleted_ids [x [Hx <-]].
+  exact (bool_decide_eq_true_1 _ (eq_sym (Htext_deletions_tags x true Hx))).
+Qed.
+
+(** No character that the reader knew deleted is shown. *)
+Lemma is_text_deletions_excludes (γs : store_names) (known : gset YjsId)
+    (s : list (YjsItem A * bool)) :
+  is_text_deletions γs known s -∗ ⌜visible_excludes known s⌝.
+Proof.
+  iIntros "H". iNamed "H". iPureIntro.
+  exact (visible_excludes_of_tags _ _ _ Htext_deletions_known Htext_deletions_tags).
+Qed.
+
 (** [own_delete_set γs m runs buffered deletes_applied]: the authority of the
     store's delete set, over a document [m] whose items sit in [runs], with
     the deletions of the ids [buffered] waiting for their characters.
     Every id of the delete set is an item of [m] or buffered
-    ([delete_set_coh]), and none is the id of a live character
-    ([delete_set_tombstoned]): a character whose deletion arrived before it
-    is tombstoned in the transaction that integrates it. Inside that
-    transaction, between the integration and the deletion
-    ([Transaction.applyUpdate]), [deletes_applied] is [false] and the
-    buffered ids are exempt from the second clause; everywhere else it is
-    [true]. *)
+    ([delete_set_coh]), and the deleted bits of [runs] are the delete set
+    ([delete_set_matches]): a character is tombstoned exactly when its id is
+    in it. A character whose deletion arrived before it is tombstoned in the
+    transaction that integrates it. Inside that transaction, between the
+    integration and the deletion ([Transaction.applyUpdate]),
+    [deletes_applied] is [false] and a character with a buffered id may be
+    live; everywhere else it is [true]. *)
 Definition own_delete_set (γs : store_names) (m : DocModel) (runs : list ItemRun)
     (buffered : gset YjsId) (deletes_applied : bool) : iProp Σ :=
   ∃ delete_set : gset YjsId,
     "Hdelete_set_auth" ∷ own γs.(sn_delete_set) (● delete_set : accUR) ∗
     "%Hdelete_set_coh" ∷ ⌜delete_set_coh delete_set m buffered⌝ ∗
-    "%Hdelete_set_tomb" ∷ ⌜delete_set_tombstoned
-       (if deletes_applied then delete_set else delete_set ∖ buffered) runs⌝.
+    "%Hdelete_set_matches" ∷ ⌜delete_set_matches delete_set
+       (if deletes_applied then ∅ else buffered) runs⌝.
 
 #[global] Instance own_delete_set_timeless γs m runs buffered deletes_applied :
   Timeless (own_delete_set γs m runs buffered deletes_applied).
 Proof. rewrite /own_delete_set. apply _. Qed.
 
+(** A tombstoned character's id is in the delete set, so its lower bound is
+    there for the taking. *)
+Lemma own_delete_set_tombstoned_lb (γs : store_names) (m : DocModel) (runs : list ItemRun)
+    (buffered S : gset YjsId) (deletes_applied : bool) :
+  S ⊆ runs_tombstoned runs ->
+  own_delete_set γs m runs buffered deletes_applied ==∗
+    own_delete_set γs m runs buffered deletes_applied ∗ is_delete_set_lb γs S.
+Proof.
+  iIntros (Hsub) "H". iNamed "H".
+  iMod (auth_gset_frag_alloc _ _ delete_set S with "Hdelete_set_auth") as "[Hauth $]".
+  { etrans; [exact Hsub | exact (proj2 Hdelete_set_matches)]. }
+  iModIntro. iExists delete_set. by iFrame "Hauth".
+Qed.
+
+(** A split moves no deleted bit. *)
 Lemma own_delete_set_refine (γs : store_names) (m : DocModel) (p p' : pool)
     (buffered : gset YjsId) :
-  live_refine p p' ->
+  live_refine p p' -> pool_tombstoned p' = pool_tombstoned p ->
   own_delete_set γs m (all_runs p) buffered true -∗ own_delete_set γs m (all_runs p') buffered true.
 Proof.
-  iIntros (Hlr) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
-  iPureIntro. split; [exact Hdelete_set_coh | exact (delete_set_tombstoned_refine delete_set p p' Hlr Hdelete_set_tomb)].
+  iIntros (Hlr Htombstoned) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
+  iPureIntro. split; [exact Hdelete_set_coh | exact (delete_set_matches_refine delete_set p p' Hlr Htombstoned Hdelete_set_matches)].
 Qed.
 
 (** One more live run, a local insert's: its characters are new to the
@@ -612,64 +665,68 @@ Qed.
     this client's next ones, [history_fresh_id_uncertified]). *)
 Lemma own_delete_set_snoc (γs : store_names) (m : DocModel) (runs runs' : list ItemRun)
     (r : ItemRun) (buffered : gset YjsId) :
-  runs' ≡ₚ runs ++ [r] ->
+  runs' ≡ₚ runs ++ [r] -> run_deleted r = false ->
   (∀ y, y ∈ run_items r -> doc_model_has m (item_id y) = false ∧ item_id y ∉ buffered) ->
   own_delete_set γs m runs buffered true -∗ own_delete_set γs m runs' buffered true.
 Proof.
-  iIntros (Hperm Hfresh) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
+  iIntros (Hperm Hlive Hfresh) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
   iPureIntro. split; [exact Hdelete_set_coh |].
-  apply (delete_set_tombstoned_snoc delete_set runs runs' r Hperm); [| exact Hdelete_set_tomb].
+  apply (delete_set_matches_snoc delete_set runs runs' r Hperm Hlive); [| exact Hdelete_set_matches].
   move=> y Hy Hin. destruct (Hfresh y Hy) as [Hnew Hunbuffered].
   destruct (Hdelete_set_coh _ Hin) as [Hhas | Hbuffered]; [congruence | exact (Hunbuffered Hbuffered)].
 Qed.
 
 (** The integration of a received batch: the document grows from [m] to
-    [m'], and a live character is an old one or one that is new to the
-    document. A new one may have its deletion in the buffer: that is where
-    [deletes_applied] turns [false]. *)
+    [m'], no character is tombstoned, and a live character is an old one or
+    one that is new to the document. A new one may have its deletion in the
+    buffer: that is where [deletes_applied] turns [false]. *)
 Lemma own_delete_set_apply (γs : store_names) (m m' : DocModel) (runs runs' : list ItemRun)
     (buffered : gset YjsId) :
   (∀ i, doc_model_has m i = true -> doc_model_has m' i = true) ->
-  apply_live_refine m runs runs' ->
+  apply_live_refine m runs runs' -> runs_tombstoned runs' = runs_tombstoned runs ->
   own_delete_set γs m runs buffered true -∗ own_delete_set γs m' runs' buffered false.
 Proof.
-  iIntros (Hmono Halr) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
+  iIntros (Hmono Halr Htombstoned) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
   iPureIntro. split; [exact (delete_set_coh_mono delete_set m m' buffered Hmono Hdelete_set_coh) |].
+  split; last (rewrite Htombstoned; exact (proj2 Hdelete_set_matches)).
+  have Hlive_old := delete_set_matches_tombstoned _ _ Hdelete_set_matches.
   move=> r' Hr' y Hy /elem_of_difference [Hin Hunbuffered].
   destruct (run_deleted r') eqn:Hlive; first done. exfalso.
   destruct (Halr r' Hr' Hlive y Hy) as [(r & Hr & Hliver & Hy') | Hfresh].
-  - by rewrite (Hdelete_set_tomb r Hr y Hy' Hin) in Hliver.
+  - by rewrite (Hlive_old r Hr y Hy' Hin) in Hliver.
   - destruct (Hdelete_set_coh _ Hin) as [Hhas | Hbuffered]; [congruence | exact (Hunbuffered Hbuffered)].
 Qed.
 
 (** The deletions of a received batch: the buffered ids and the received
-    ones, together [deleted], are applied to the characters that are here,
-    and the ones of the others are the new buffer [buffered']. The store
-    promises [deleted] from now on, whether or not its characters have
-    arrived. This and [own_delete_set_grow] are the two sources of an
-    [is_delete_set_lb] certificate. *)
+    ones, together [deleted], are applied to the characters that are here
+    and to no others, and the ones whose character is missing are the new
+    buffer [buffered'] ([deletions_applied]). The store promises [deleted]
+    from now on, whether or not its characters have arrived. This and
+    [own_delete_set_grow] are the two moves that grow the delete set. *)
 Lemma own_delete_set_sweep (γs : store_names) (m : DocModel) (p p' : pool)
     (buffered buffered' deleted : gset YjsId) :
   live_refine p p' ->
   buffered ⊆ deleted ->
-  delete_set_tombstoned deleted (all_runs p') ->
+  deletions_applied deleted buffered' (all_runs p) (all_runs p') ->
   delete_set_coh deleted m buffered' ->
   own_delete_set γs m (all_runs p) buffered false ==∗
     own_delete_set γs m (all_runs p') buffered' true ∗ is_delete_set_lb γs deleted.
 Proof.
-  iIntros (Hlr Hsub Htomb Hcoh) "H". iNamed "H".
+  iIntros (Hlr Hsub (Htomb & _ & _ & Honly) Hcoh) "H". iNamed "H".
+  destruct Hdelete_set_matches as [Hlive Hdead].
   iMod (auth_gset_grow _ delete_set deleted with "Hdelete_set_auth") as "[Hauth Hfrag]".
   iModIntro. iSplitL "Hauth".
-  - iExists (delete_set ∪ deleted). iFrame "Hauth". iPureIntro. split.
+  - iExists (delete_set ∪ deleted). iFrame "Hauth". iPureIntro. split; last split.
     + apply delete_set_coh_union; [| exact Hcoh].
       move=> i Hi. destruct (Hdelete_set_coh i Hi) as [Hhas | Hbuffered]; [by left |].
       exact (Hcoh i (Hsub i Hbuffered)).
-    + move=> r Hr y Hy Hin.
+    + rewrite difference_empty_L. move=> r Hr y Hy Hin.
       destruct (decide (item_id y ∈ deleted)) as [Hdel | Hdel]; [exact (Htomb r Hr y Hy Hdel) |].
       apply elem_of_union in Hin as [Hin | Hin]; [| by exfalso].
-      apply (delete_set_tombstoned_refine _ p p' Hlr Hdelete_set_tomb r Hr y Hy).
+      apply (delete_set_tombstoned_refine _ p p' Hlr Hlive r Hr y Hy).
       apply elem_of_difference. split; [exact Hin |].
       move=> Hbuffered. exact (Hdel (Hsub _ Hbuffered)).
+    + etrans; [exact Honly |]. apply union_mono; [exact Hdead | done].
   - rewrite /is_delete_set_lb.
     iApply (auth_gset_frag_mono _ (delete_set ∪ deleted) deleted (union_subseteq_r _ _) with "Hfrag").
 Qed.
@@ -680,34 +737,38 @@ Lemma own_delete_set_insert (γs : store_names) (m : DocModel) (runs : list Item
   own_delete_set γs m runs buffered true -∗ own_delete_set γs (<[t := arr']> m) runs buffered true.
 Proof.
   iIntros (Hgrow) "H". iNamed "H". iExists delete_set. iFrame "Hdelete_set_auth".
-  iPureIntro. split; [exact (delete_set_coh_insert delete_set m buffered t arr' Hgrow Hdelete_set_coh) | exact Hdelete_set_tomb].
+  iPureIntro. split; [exact (delete_set_coh_insert delete_set m buffered t arr' Hgrow Hdelete_set_coh) | exact Hdelete_set_matches].
 Qed.
 
-(** The law that GROWS the delete set by characters that are here, and so
-    a source of an [is_delete_set_lb] certificate: a caller that tombstoned
-    the ids [S] (it reports [ids_tombstoned], each id sitting in a run whose
-    deleted bit is now set) and whose ids are items of the document
-    ([doc_model_has]) puts them in the store's delete set and keeps the lower
-    bound.
+(** A local delete: from [p] to [p'] the characters [S] of the document were
+    tombstoned ([ids_tombstoned], each id sitting in a run whose deleted bit
+    is now set) and no others. Their ids join the store's delete set, and
+    the caller keeps the lower bound.
 
     The pool invariants are what make the report enough: one id lives in one
     slot, so a tombstoned id cannot also sit in a live run
     ([delete_set_tombstoned_of_ids_tombstoned]). *)
-Lemma own_delete_set_grow (γs : store_names) (m : DocModel) (p : pool) (S : gset YjsId)
+Lemma own_delete_set_grow (γs : store_names) (m : DocModel) (p p' : pool) (S : gset YjsId)
     (buffered : gset YjsId) :
-  pool_invs p ->
+  pool_invs p' ->
+  live_refine p p' ->
   (∀ i, i ∈ S -> doc_model_has m i = true) ->
-  ids_tombstoned S (all_runs p) ->
+  ids_tombstoned S (all_runs p') ->
+  pool_tombstoned p' ⊆ pool_tombstoned p ∪ S ->
   own_delete_set γs m (all_runs p) buffered true ==∗
-    own_delete_set γs m (all_runs p) buffered true ∗ is_delete_set_lb γs S.
+    own_delete_set γs m (all_runs p') buffered true ∗ is_delete_set_lb γs S.
 Proof.
-  iIntros (Hinvs Hdom Htomb) "H". iNamed "H".
+  iIntros (Hinvs Hlr Hdom Htomb Honly) "H". iNamed "H".
+  destruct Hdelete_set_matches as [Hlive Hdead]. rewrite difference_empty_L in Hlive.
   iMod (auth_gset_grow _ delete_set S with "Hdelete_set_auth") as "[Hauth Hfrag]".
   iModIntro. iSplitL "Hauth".
-  - iExists (delete_set ∪ S). iFrame "Hauth". iPureIntro. split.
+  - iExists (delete_set ∪ S). iFrame "Hauth". iPureIntro. split; last split.
     + apply delete_set_coh_union; [exact Hdelete_set_coh |]. move=> i Hi. left. exact (Hdom i Hi).
-    + exact (delete_set_tombstoned_union delete_set S (all_runs p) Hdelete_set_tomb
-               (delete_set_tombstoned_of_ids_tombstoned S p Hinvs Htomb)).
+    + rewrite difference_empty_L.
+      exact (delete_set_tombstoned_union delete_set S (all_runs p')
+               (delete_set_tombstoned_refine _ p p' Hlr Hlive)
+               (delete_set_tombstoned_of_ids_tombstoned S p' Hinvs Htomb)).
+    + etrans; [exact Honly |]. apply union_mono; [exact Hdead | done].
   - rewrite /is_delete_set_lb.
     iApply (auth_gset_frag_mono _ (delete_set ∪ S) S (union_subseteq_r _ _) with "Hfrag").
 Qed.
@@ -1769,8 +1830,8 @@ Definition own_store_data_when (deletes_applied : bool)
     "Hstate_agree" ∷ state_frag γs 1 (MkStoreState client k locs p bind pend pdel) ∗
     "%Hacccoh" ∷ ⌜accepted_coh acc h pend⌝ ∗
     (* the exact tombstone state (issue #198 Part II): [deleted] is the set
-       of tombstoned char ids of the pool, which the ghost delete set is a
-       lower bound of; a type's snapshot is then a function of the public
+       of tombstoned char ids of the pool, which are the ids of the ghost
+       delete set that are in the document; a type's snapshot is then a function of the public
        model, [type_snapshot m deleted name] *)
     "%Hdeleted" ∷ ⌜deleted = pool_tombstoned p⌝.
 
@@ -1799,9 +1860,9 @@ Definition own_store_data (s_loc : loc) (γs : store_names) (γh : history_names
     ([own_store_state]), the client pin, the item-set authority at exactly
     the pool's item sets, the registry authority at exactly [ss_bind] with
     its persistent binding witnesses, and the delete-set authority at [ds]
-    with the tombstone clause (no live character of the pool has a
-    ghost-deleted id; tombstoning only strengthens it). The delete set's
-    coherence with the doc model, which mentions the model, is
+    whose ids are exactly those of the pool's tombstoned characters and of
+    characters that are not in the pool ([delete_set_matches]). The delete
+    set's coherence with the doc model, which mentions the model, is
     [own_replica_history]'s. *)
 Definition own_store_core (s_loc : loc) (γs : store_names) (q : Qp)
     (state : store_state) (ds : gset YjsId) : iProp Σ :=
@@ -1812,7 +1873,7 @@ Definition own_store_core (s_loc : loc) (γs : store_names) (q : Qp)
   "#Hbinds" ∷ ([∗ map] name ↦ tloc ∈ ss_bind state, is_type_binding γs.(sn_types) name tloc) ∗
   "Hdelete_set_auth" ∷ own γs.(sn_delete_set) (●{#q} ds : accUR) ∗
   "Hstate_agree" ∷ state_frag γs q state ∗
-  "%Hds_tomb" ∷ ⌜delete_set_tombstoned ds (all_runs (ss_pool state))⌝.
+  "%Hds_matches" ∷ ⌜delete_set_matches ds ∅ (all_runs (ss_pool state))⌝.
 
 (** [own_replica_history γs γh c h m state ds]: the half of [own_store_data]
     that only the lock's holder re-establishes before release, over the
@@ -1885,12 +1946,12 @@ Lemma own_store_data_core_replica_history (s_loc : loc) (γs : store_names) (γh
 Proof.
   iSplit.
   - iIntros "Hdata". iNamed "Hdata".
-    iDestruct "Hdelete_set" as (ds) "(Hdelete_set_auth & %Hds_coh & %Hds_tomb)".
+    iDestruct "Hdelete_set" as (ds) "(Hdelete_set_auth & %Hds_coh & %Hds_matches)".
     iExists (MkStoreState client k locs p bind pend pdel), ds.
     iSplitR; first (iPureIntro; split; [done | exact Hdeleted]).
     rewrite /own_store_core /own_replica_history /= Hclientc.
     iFrame "Hstate Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-    iSplitR; first (iPureIntro; exact Hds_tomb).
+    iSplitR; first (iPureIntro; exact Hds_matches).
     iExists acc.
     iFrame "Hhist Hbuffercert Hacc".
     iPureIntro.
@@ -1912,7 +1973,7 @@ Proof.
     iSplitR; first (iPureIntro; exact Hctr).
     iSplitL "Hdelete_set_auth".
     { iExists ds. iFrame "Hdelete_set_auth". iPureIntro.
-      split; [exact Hds_coh | exact Hds_tomb]. }
+      split; [exact Hds_coh | exact Hds_matches]. }
     iPureIntro. split; [exact Hacccoh | exact Hdeleted].
 Qed.
 
@@ -1957,6 +2018,30 @@ Proof.
   iApply (own_store_state_registry_coh with "Hstate").
 Qed.
 
+(** What a read says about deletions, off the public store at any fraction:
+    the deleted tags of the type at [parent] are membership in the store's
+    delete set, which has the ids [known] that the reader knew deleted
+    ([is_text_deletions]). *)
+Lemma own_store_text_deletions (s_loc : loc) (γs : store_names) (γh : history_names)
+    (qf : Qp) (state : store_state) (ds : gset YjsId)
+    (m0 : DocModel) (deleted0 known : gset YjsId) (parent : loc) (tm : type_model) :
+  ss_pool state !! parent = Some tm ->
+  is_delete_set_lb γs known -∗
+  own_store s_loc γs γh qf state ds m0 deleted0 ==∗
+  own_store s_loc γs γh qf state ds m0 deleted0 ∗
+  is_text_deletions γs known (runs_model (tm_runs tm)).
+Proof.
+  iIntros (Hp) "#Hknown Hstore". iNamed "Hstore". iNamed "Hcore".
+  iDestruct (auth_gset_frag_sub_dq with "Hdelete_set_auth Hknown") as %Hsub.
+  iMod (auth_gset_frag_alloc _ _ ds ds with "Hdelete_set_auth") as "[Hdelete_set_auth #Hlb]"; first done.
+  iModIntro. iSplitL.
+  { rewrite /own_store /own_store_core.
+    iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
+    iPureIntro. exact Hds_matches. }
+  iExists ds. iFrame "Hlb". iPureIntro.
+  split; [exact Hsub | exact (delete_set_matches_tags ds (ss_pool state) parent tm Hp Hds_matches)].
+Qed.
+
 (** A bound root's empty item-set lower bound, off the public store: the
     registry coherence inside [own_store_state] says a bound name's type
     is in the pool, so the item-set authority holds an entry for it and
@@ -1980,7 +2065,7 @@ Proof.
   iModIntro. iFrame "Hlb".
   rewrite /own_store /own_store_core.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb.
+  iPureIntro. exact Hds_matches.
 Qed.
 
 (* ---- fractions of the store (issue #219 M4): split, agree, combine ----
@@ -2702,7 +2787,7 @@ Proof.
   iSplitL "Hstate Hseq HtypesAuth Hdelete_set_auth Hstate_agree".
   { rewrite /own_store_core.
     iFrame "Hstate Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-    iPureIntro. exact Hds_tomb. }
+    iPureIntro. exact Hds_matches. }
   iSplitL.
   { rewrite /own_replica_history. iExists acc.
     iFrame "Hhist Hbuffercert Hacc". iPureIntro.
@@ -2938,8 +3023,8 @@ Proof.
   iSplitR "Hta"; last first.
   { iSplitR; first by rewrite big_sepM_empty.
     iSplitL "Hta"; first by iFrame "Hta".
-    iPureIntro. move=> r Hr y _ Hin. exfalso.
-    move: Hr. rewrite /all_runs map_to_list_empty /=. rewrite elem_of_nil //. }
+    iPureIntro. rewrite /all_runs map_to_list_empty /=.
+    split; [by move=> r /elem_of_nil | exact (empty_subseteq _)]. }
   (* the fields of the fresh store *)
   rewrite /own_store_state /own_store_fields /=.
   iFrame "Hclient Hclock".
@@ -3058,14 +3143,10 @@ Proof.
   iDestruct (auth_gmap_gset_frag_lookup γs.(sn_seq) M parent (list_to_set (tm_arr tm)) with "Hitems") as "#Hitems_this".
   { rewrite /M lookup_fmap Htmp //. }
   (* the tombstoned ids *)
-  iMod (own_delete_set_grow γs m p (snapshot_deleted_ids (type_snapshot m deleted name)) _ Hpoolinv with "Hdelete_set") as "[Hdelete_set #Hdellb]".
-  { move=> i Hi. apply elem_of_snapshot_deleted_ids in Hi as (x & Hx & <-).
-    apply elem_of_type_snapshot in Hx as [Hx _].
-    apply docm_has_spec. exists (RootId name), x. split; [exact Hx | reflexivity]. }
+  iMod (own_delete_set_tombstoned_lb γs m _ _ (snapshot_deleted_ids (type_snapshot m deleted name)) with "Hdelete_set") as "[Hdelete_set #Hdellb]".
   { move=> i Hi. apply elem_of_snapshot_deleted_ids in Hi as (x & Hx & <-).
     apply elem_of_type_snapshot in Hx as [_ Hbit].
-    have Hd : item_id x ∈ deleted := bool_decide_eq_true_1 _ (eq_sym Hbit).
-    rewrite Hdeleted /pool_tombstoned in Hd. apply elem_of_runs_tombstoned in Hd. exact Hd. }
+    rewrite -/(pool_tombstoned p) -Hdeleted. exact (bool_decide_eq_true_1 _ (eq_sym Hbit)). }
   (* the history *)
   iDestruct (own_client_history_lb with "Hhist") as "[Hhist #Hhlb]".
   iModIntro. iSplitL.

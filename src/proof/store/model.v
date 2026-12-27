@@ -82,7 +82,10 @@
     [pool_after_delete_trans] / [pool_after_split_delete] /
     [pool_after_delete_flip]), and the tombstone record survives a step
     that keeps dead chars dead ([ids_tombstoned_dead_kept]);
-    [delete_set_tombstoned], the tombstone-set clause at runs, refined
+    [delete_set_matches], the deleted bits of the runs are the delete set,
+    with one law per move of the store ([delete_set_matches_bit] / [_refine] /
+    [_perm] / [_snoc] / [_flip]); its first half
+    [delete_set_tombstoned], no live run holds an id of the set, refined
     along [live_refine] ([delete_set_tombstoned_refine]), a flip
     ([delete_set_tombstoned_flip]) and
     transported along a permutation, a growth by a fresh run, a set union
@@ -186,17 +189,48 @@ Definition dead_kept (p p' : pool) : Prop :=
     ∃ r', r' ∈ all_runs p' ∧ run_deleted r' = true ∧ y ∈ run_items r'.
 
 (** [delete_set_tombstoned delete_set runs]: no live run of [runs]
-    holds a char whose id is in [delete_set]: the tombstone-set clause
-    (what [own_delete_set] carries). *)
+    holds a char whose id is in [delete_set]: the tombstone-set clause,
+    the first half of [delete_set_matches]. *)
 Definition delete_set_tombstoned (delete_set : gset YjsId) (runs : list ItemRun) : Prop :=
   ∀ r, r ∈ runs -> ∀ y, y ∈ run_items r -> item_id y ∈ delete_set -> run_deleted r = true.
 
-(** [deletions_applied ids waiting runs]: what applying the deletions of the
-    ids [ids] leaves in [runs], with [waiting] the ids it keeps for a later
-    pass: no live char has an id of [ids], every id that is not kept is a
-    tombstoned char's, and only ids of [ids] are kept. *)
-Definition deletions_applied (ids waiting : gset YjsId) (runs : list ItemRun) : Prop :=
-  delete_set_tombstoned ids runs ∧ ids_tombstoned (ids ∖ waiting) runs ∧ waiting ⊆ ids.
+(** [run_tombstoned_ids r]: the char ids of [r] when it is tombstoned, none
+    when it is live; [runs_tombstoned runs] and [pool_tombstoned p] collect
+    them over a run list and over the whole pool. This is the EXACT tombstone
+    state of a store ([delete_set_matches] relates the ghost delete set to it), what
+    [own_store_data]'s [deleted] parameter denotes; a step of the store moves it
+    by the laws below: a split or an integrate splice keeps it
+    ([runs_tombstoned_split] / [runs_tombstoned_integrate]), a flip adds the
+    flipped run's chars ([runs_tombstoned_flip]), a fresh empty type adds
+    nothing ([pool_tombstoned_insert_empty]), and a sweep never clears a
+    tombstone ([pool_tombstoned_dead_kept]). *)
+Definition run_tombstoned_ids (r : ItemRun) : gset YjsId :=
+  if run_deleted r then char_ids (run_items r) else ∅.
+
+Definition runs_tombstoned (runs : list ItemRun) : gset YjsId :=
+  ⋃ (run_tombstoned_ids <$> runs).
+
+Definition pool_tombstoned (p : pool) : gset YjsId :=
+  runs_tombstoned (all_runs p).
+
+(** [delete_set_matches delete_set waiting runs]: the deleted bits of [runs]
+    are the delete set [delete_set]: a char whose id is in it is tombstoned,
+    and a tombstoned char's id is in it. Only the first half has an
+    exception, the ids [waiting]: a char may be live though its deletion is
+    known, between the integration of a received update and the application
+    of its deletions. What the store's invariant says of its delete set
+    ([own_store_core], [own_delete_set]). *)
+Definition delete_set_matches (delete_set waiting : gset YjsId) (runs : list ItemRun) : Prop :=
+  delete_set_tombstoned (delete_set ∖ waiting) runs ∧ runs_tombstoned runs ⊆ delete_set.
+
+(** [deletions_applied ids waiting runs runs']: what applying the deletions of
+    the ids [ids] to [runs] leaves in [runs'], with [waiting] the ids it keeps
+    for a later pass: no live char has an id of [ids], every id that is not
+    kept is a tombstoned char's, only ids of [ids] are kept, and no char but
+    those of [ids] is newly tombstoned. *)
+Definition deletions_applied (ids waiting : gset YjsId) (runs runs' : list ItemRun) : Prop :=
+  delete_set_tombstoned ids runs' ∧ ids_tombstoned (ids ∖ waiting) runs' ∧ waiting ⊆ ids ∧
+  runs_tombstoned runs' ⊆ runs_tombstoned runs ∪ ids.
 
 (** [pool_after_split p p' parent k]: [p'] is [p] after one node split at
     the [k]-th run of the type at [parent], the split spot named by its slot
@@ -656,6 +690,15 @@ Proof.
   - exact (runs_disjoint_perm _ _ (Permutation_sym Hperm) Hdisj).
 Qed.
 
+
+Lemma live_refine_trans (p1 p2 p3 : pool) :
+  live_refine p1 p2 -> live_refine p2 p3 -> live_refine p1 p3.
+Proof.
+  move=> H12 H23 r3 Hr3 Hlive3.
+  destruct (H23 r3 Hr3 Hlive3) as (r2 & Hr2 & Hlive2 & Hsub23).
+  destruct (H12 r2 Hr2 Hlive2) as (r1 & Hr1 & Hlive1 & Hsub12).
+  exists r1. split_and!; [exact Hr1 | exact Hlive1 | move=> y Hy; exact (Hsub12 y (Hsub23 y Hy))].
+Qed.
 
 (** [pool_after_delete] is a preorder, contains one split, and contains
     one tombstoning: the laws the delete loops step their invariant by. *)
@@ -1809,9 +1852,7 @@ Qed.
 
 (** The tombstone-set clause survives one flip: the flipped run is
     tombstoned, so its clause is vacuous, and every other run is
-    unchanged. What lets the public [wp_store__deleteNode] and
-    [wp_Transaction__deleteNode] keep [own_store_core]'s tombstone
-    clause without touching the ghost delete set. *)
+    unchanged. *)
 Lemma delete_set_tombstoned_flip (ds : gset YjsId) (p : pool)
     (parent : loc) (tm : type_model) (k : nat) (r : ItemRun) :
   p !! parent = Some tm ->
@@ -1892,25 +1933,6 @@ Proof.
 Qed.
 
 (* ----- the exact tombstone state (issue #198 Part II, #206 T1) ------------ *)
-
-(** [run_tombstoned_ids r]: the char ids of [r] when it is tombstoned, none
-    when it is live; [runs_tombstoned runs] and [pool_tombstoned p] collect
-    them over a run list and over the whole pool. This is the EXACT tombstone
-    state of a store (the ghost delete set is a lower bound of it), what
-    [own_store_data]'s [deleted] parameter denotes; a step of the store moves it
-    by the laws below: a split or an integrate splice keeps it
-    ([runs_tombstoned_split] / [runs_tombstoned_integrate]), a flip adds the
-    flipped run's chars ([runs_tombstoned_flip]), a fresh empty type adds
-    nothing ([pool_tombstoned_insert_empty]), and a sweep never clears a
-    tombstone ([pool_tombstoned_dead_kept]). *)
-Definition run_tombstoned_ids (r : ItemRun) : gset YjsId :=
-  if run_deleted r then char_ids (run_items r) else ∅.
-
-Definition runs_tombstoned (runs : list ItemRun) : gset YjsId :=
-  ⋃ (run_tombstoned_ids <$> runs).
-
-Definition pool_tombstoned (p : pool) : gset YjsId :=
-  runs_tombstoned (all_runs p).
 
 Lemma elem_of_runs_tombstoned (runs : list ItemRun) (i : YjsId) :
   i ∈ runs_tombstoned runs <->
@@ -2328,6 +2350,74 @@ Proof.
   - move=> [op [-> Hop]]. rewrite /expand_inputs list_elem_of_join in Hop.
     destruct Hop as [l0 [Hop Hl0]]. apply list_elem_of_fmap in Hl0 as [x [-> Hx]].
     exists x. split; [exact Hx | exact (expand_input_char_ids x op Hop)].
+Qed.
+
+(** The laws of [delete_set_matches], one per move of the store: a bit is read
+    as membership ([delete_set_matches_bit]); a split or a repair keeps the
+    match ([_refine]), as does a permutation of the runs ([_perm]) and a new
+    live run whose ids are not in the delete set ([_snoc]); a flip keeps it
+    when the flipped run's ids join the delete set ([_flip]). *)
+Lemma delete_set_matches_tombstoned (delete_set : gset YjsId) (runs : list ItemRun) :
+  delete_set_matches delete_set ∅ runs -> delete_set_tombstoned delete_set runs.
+Proof. rewrite /delete_set_matches difference_empty_L. by move=> [H _]. Qed.
+
+Lemma delete_set_matches_bit (delete_set : gset YjsId) (runs : list ItemRun) (r : ItemRun) (x : YjsItem A) :
+  delete_set_matches delete_set ∅ runs -> r ∈ runs -> x ∈ run_items r ->
+  run_deleted r = bool_decide (item_id x ∈ delete_set).
+Proof.
+  move=> Hmatches Hr Hx. symmetry. case_bool_decide as Hin.
+  - symmetry. exact (delete_set_matches_tombstoned _ _ Hmatches r Hr x Hx Hin).
+  - destruct (run_deleted r) eqn:Hdeleted; last done. exfalso. apply Hin.
+    apply (proj2 Hmatches). apply elem_of_runs_tombstoned. exists r.
+    split_and!; [exact Hr | exact Hdeleted | apply elem_of_char_ids; by exists x].
+Qed.
+
+Lemma delete_set_matches_refine (delete_set : gset YjsId) (p p' : pool) :
+  live_refine p p' -> pool_tombstoned p' = pool_tombstoned p ->
+  delete_set_matches delete_set ∅ (all_runs p) -> delete_set_matches delete_set ∅ (all_runs p').
+Proof.
+  move=> Hrefine Htombstoned [Hlive Hdead]. split.
+  - exact (delete_set_tombstoned_refine _ p p' Hrefine Hlive).
+  - rewrite -/(pool_tombstoned p') Htombstoned. exact Hdead.
+Qed.
+
+Lemma delete_set_matches_perm (delete_set : gset YjsId) (runs runs' : list ItemRun) :
+  runs' ≡ₚ runs ->
+  delete_set_matches delete_set ∅ runs -> delete_set_matches delete_set ∅ runs'.
+Proof.
+  move=> Hperm [Hlive Hdead]. split; [exact (delete_set_tombstoned_perm _ _ _ Hperm Hlive) |].
+  by rewrite (runs_tombstoned_perm _ _ Hperm).
+Qed.
+
+Lemma delete_set_matches_snoc (delete_set : gset YjsId) (runs runs' : list ItemRun) (r : ItemRun) :
+  runs' ≡ₚ runs ++ [r] -> run_deleted r = false ->
+  (∀ y, y ∈ run_items r -> item_id y ∉ delete_set) ->
+  delete_set_matches delete_set ∅ runs -> delete_set_matches delete_set ∅ runs'.
+Proof.
+  move=> Hperm Hr Hfresh [Hlive Hdead]. split.
+  - apply (delete_set_tombstoned_snoc _ runs runs' r Hperm); [| exact Hlive].
+    move=> y Hy. rewrite difference_empty_L. exact (Hfresh y Hy).
+  - rewrite (runs_tombstoned_perm _ _ Hperm) runs_tombstoned_app runs_tombstoned_cons /run_tombstoned_ids Hr.
+    rewrite /runs_tombstoned /= !right_id_L. exact Hdead.
+Qed.
+
+Lemma delete_set_matches_flip (delete_set : gset YjsId) (p : pool)
+    (parent : loc) (tm : type_model) (k : nat) (r : ItemRun) :
+  pool_invs p -> p !! parent = Some tm -> tm_runs tm !! k = Some r ->
+  delete_set_matches delete_set ∅ (all_runs p) ->
+  delete_set_matches (delete_set ∪ char_ids (run_items r)) ∅
+    (all_runs (<[parent := MkTypeModel (<[k := flip_run r]> (tm_runs tm))]> p)).
+Proof.
+  move=> Hinvs Hp Hk Hmatches.
+  have Hlive := delete_set_matches_tombstoned _ _ Hmatches. split.
+  - rewrite difference_empty_L. apply delete_set_tombstoned_union.
+    + exact (delete_set_tombstoned_flip delete_set p parent tm k r Hp Hk Hlive).
+    + apply delete_set_tombstoned_of_ids_tombstoned; first exact (pool_invs_flip p parent tm k r Hp Hk Hinvs).
+      move=> i Hi. exists (flip_run r). split_and!; [| done | by rewrite flip_run_items].
+      apply (elem_of_all_runs_insert p parent tm _ _ Hp). left. simpl.
+      apply list_elem_of_insert. exact (lookup_lt_Some _ _ _ Hk).
+  - rewrite -/(pool_tombstoned (<[parent := _]> p)) (pool_tombstoned_flip p parent tm k r Hp Hk).
+    apply union_mono; [exact (proj2 Hmatches) | done].
 Qed.
 
 (** The exact snapshot of a type, read off the public model: its items tagged
