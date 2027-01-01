@@ -6,10 +6,14 @@
     tombstone through [Transaction.deleteNode].
 
     The specs: [wp_Transaction__deleteRange] over [own_store_state] and the
-    record, stepping the pool by [pool_after_delete] and recording coverage
-    as [ids_tombstoned], and the public [wp_Transaction__applyDeleteSpans]
-    over [own_transaction] whole (issue #219), which [Doc.ApplySyncUpdate]
-    consumes. The loops speak indices, addresses and runs; the store is
+    record, stepping the pool by [pool_after_delete] and reporting what
+    became of the range as [deletions_applied], and
+    [wp_Transaction__applyDeleteSpans] over the transaction whole (issue
+    #219), the second half of [Transaction.applyUpdate]: it takes the
+    transaction as [integrateStructs] left it and gives [own_transaction]
+    back with the promise that no read shows a received deletion's
+    character ([is_delete_set_lb], issue #133). The loops speak indices,
+    addresses and runs; the store is
     opened and re-closed around the node-level core by
     [wp_Transaction__deleteNode_store] and the store's node borrow
     [own_store_state_node_acc]. The [#[local]] stepping stones
@@ -65,6 +69,42 @@ Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries
 
 (* ===== lemmas ============================================================= *)
 
+(** One step of [Transaction.deleteRange]'s loop: what the range up to [cur]
+    reported at the pool [p], and the ids from [cur] to [cur'] all tombstoned
+    at the pool [p'] that the step leaves, report the range up to [cur'] at
+    [p']. *)
+#[local] Lemma range_deleted_step (client dclock cur cur' : w64) (covered : bool) (p p' : pool) :
+  pool_invs p' ->
+  pool_after_delete p p' ->
+  (uint.Z dclock <= uint.Z cur)%Z -> (uint.Z cur <= uint.Z cur')%Z ->
+  delete_set_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur dclock)) (all_runs p) ∧
+    (covered = true ->
+     ids_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur dclock)) (all_runs p)) ->
+  ids_tombstoned (range_ids client cur (w64_word_instance.(word.sub) cur' cur)) (all_runs p') ->
+  delete_set_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur' dclock)) (all_runs p') ∧
+    (covered = true ->
+     ids_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur' dclock)) (all_runs p')).
+Proof using Type*.
+  move=> Hinvs Hfacts Hle Hle' [Hdead Hcovered] Hstep.
+  have -> : range_ids client dclock (w64_word_instance.(word.sub) cur' dclock)
+          = range_ids client dclock (w64_word_instance.(word.sub) cur dclock)
+              ∪ range_ids client cur (w64_word_instance.(word.sub) cur' cur).
+  { apply stdpp.sets.set_eq => i. rewrite elem_of_union !range_ids_elem.
+    have -> : uint.nat (w64_word_instance.(word.sub) cur' dclock) = (uint.nat cur' - uint.nat dclock)%nat by word.
+    have -> : uint.nat (w64_word_instance.(word.sub) cur dclock) = (uint.nat cur - uint.nat dclock)%nat by word.
+    have -> : uint.nat (w64_word_instance.(word.sub) cur' cur) = (uint.nat cur' - uint.nat cur)%nat by word.
+    have H1 : (uint.nat dclock <= uint.nat cur)%nat by word.
+    have H2 : (uint.nat cur <= uint.nat cur')%nat by word.
+    split; [| intuition lia].
+    move=> [Hcid Hbounds]. destruct (decide (clock i < uint.nat cur)%nat); [left | right]; split_and!; lia. }
+  split.
+  - apply delete_set_tombstoned_union.
+    + exact (delete_set_tombstoned_refine _ p p' (proj1 (proj2 (proj2 Hfacts))) Hdead).
+    + exact (delete_set_tombstoned_of_ids_tombstoned _ p' Hinvs Hstep).
+  - move=> Hcov i /elem_of_union [Hi | Hi]; [| exact (Hstep i Hi)].
+    exact (ids_tombstoned_dead_kept _ p p' (proj1 (proj2 (proj2 (proj2 Hfacts)))) (Hcovered Hcov) i Hi).
+Qed.
+
 (** [Transaction.deleteRange]: tombstone the chars [(client, dclock) ..
     (client, dclock + dlen)) that are integrated. Each iteration looks the
     current char up, makes it START a node ([splitAtAndGetRight]), makes the
@@ -74,10 +114,12 @@ Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries
     The pool steps by [pool_after_delete] (each type's document survives, no
     type disappears, live and dead chars refine), which is what the caller
     needs to put the store invariant back together. On top of that the loop
-    REPORTS its coverage: when it returns [true], every id of the span sits
-    in a run that is now tombstoned ([ids_tombstoned]). That is the
-    content half, and it is what lets the caller mint an [is_delete_set_lb]
-    certificate through [own_delete_set_grow].
+    REPORTS what it did with the range ([deletions_applied]): no live char
+    has an id of the range, whether or not all of them are here; when it
+    returns [true] all of them are, each in a run that is now tombstoned;
+    and no char outside the range is newly tombstoned. That is the content
+    half, and it is what lets the store's delete set take the ids of a whole
+    batch ([own_delete_set_sweep]).
 
     Nothing is claimed about a span whose clock range WRAPS. Spans come off
     the wire, so a peer can send one; the Go loop's [cur < clock + length]
@@ -98,14 +140,15 @@ Lemma wp_Transaction__deleteRange (tr s : loc) (state : store_state)
       own_store_state s 1 (state <| ss_pool := p' |> <| ss_locs := locs' |>) ∗
       own_transaction_changes tr s inserted tombstoned' changed' ∗
       ⌜pool_after_delete (ss_pool state) p'⌝ ∗
-      ⌜range_no_overflow dclock dlen -> covered = true ->
-         ids_tombstoned (range_ids client dclock dlen) (all_runs p')⌝ ∗
+      ⌜range_no_overflow dclock dlen ->
+         deletions_applied (range_ids client dclock dlen)
+           (if covered then ∅ else range_ids client dclock dlen)
+           (all_runs (ss_pool state)) (all_runs p')⌝ ∗
       (* the transaction's record of this sweep: it grows by exactly the
-         chars tombstoned here, which sit in the types it marks *)
-      ⌜tombstoned ⊆ tombstoned'⌝ ∗ ⌜changed ⊆ changed'⌝ ∗
-      ⌜pool_tombstoned p' = pool_tombstoned (ss_pool state) ∪ tombstoned'⌝ ∗
-      (* what it tombstoned was live: the record's new ids are fresh *)
-      ⌜(tombstoned' ∖ tombstoned) ## pool_tombstoned (ss_pool state)⌝ ∗
+         chars tombstoned here, which were live and sit in the types it
+         marks *)
+      ⌜tombstone_pass (pool_tombstoned (ss_pool state)) tombstoned (pool_tombstoned p') tombstoned'⌝ ∗
+      ⌜changed ⊆ changed'⌝ ∗
       ⌜ids_in_types p' (tombstoned' ∖ tombstoned) changed'⌝ ∗
       ⌜∀ q, q ∈ changed' -> q ∈ changed ∨ is_Some (p' !! q)⌝ }}}.
 Proof using Type*.
@@ -122,23 +165,30 @@ Proof using Type*.
     "Hruns" ∷ own_store_state s 1 (MkStoreState client0 k0 locs_i p_i bind pend pdel) ∗
     "Hchanges" ∷ own_transaction_changes tr s inserted tombstoned_i changed_i ∗
     "%Hcurb" ∷ ⌜(uint.Z dclock <= uint.Z cur)%Z⌝ ∗
-    "%Hcovj" ∷ ⌜range_no_overflow dclock dlen -> cov = true ->
-        ids_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur dclock))
-                            (all_runs p_i)⌝ ∗
+    "%Hcovj" ∷ ⌜range_no_overflow dclock dlen ->
+        delete_set_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur dclock))
+          (all_runs p_i) ∧
+        (cov = true ->
+         ids_tombstoned (range_ids client dclock (w64_word_instance.(word.sub) cur dclock))
+           (all_runs p_i))⌝ ∗
     "%Hfacts" ∷ ⌜pool_after_delete p p_i⌝ ∗
     "%Htsub" ∷ ⌜tombstoned ⊆ tombstoned_i⌝ ∗
     "%Hcsub" ∷ ⌜changed ⊆ changed_i⌝ ∗
     "%Htomb" ∷ ⌜pool_tombstoned p_i = pool_tombstoned p ∪ tombstoned_i⌝ ∗
     "%Hfresh" ∷ ⌜(tombstoned_i ∖ tombstoned) ## pool_tombstoned p⌝ ∗
+    "%Honly" ∷ ⌜range_no_overflow dclock dlen ->
+        tombstoned_i ⊆ tombstoned ∪ range_ids client dclock dlen⌝ ∗
     "%Hcover" ∷ ⌜ids_in_types p_i (tombstoned_i ∖ tombstoned) changed_i⌝ ∗
     "%Hckeys" ∷ ⌜∀ q, q ∈ changed_i -> q ∈ changed ∨ is_Some (p_i !! q)⌝)%I
     with "[cur covered Hruns Hchanges]" as "IH".
   { iExists dclock, true, locs, p, tombstoned, changed. iFrame "cur covered Hruns Hchanges". iPureIntro.
-    split_and!; [lia | | exact (pool_after_delete_refl p) | done | done | | | | ].
-    - move=> _ _ i Hi. exfalso. move: Hi.
-      rewrite range_ids_elem /=.
-      have -> : uint.nat (w64_word_instance.(word.sub) dclock dclock) = 0%nat by word.
-      lia.
+    split_and!; [lia | | exact (pool_after_delete_refl p) | done | done | | | (move=> _; apply union_subseteq_l) | | ].
+    - move=> _.
+      have Hnone : ∀ i, i ∉ range_ids client dclock (w64_word_instance.(word.sub) dclock dclock).
+      { move=> i. rewrite range_ids_elem /=.
+        have -> : uint.nat (w64_word_instance.(word.sub) dclock dclock) = 0%nat by word.
+        lia. }
+      split; [move=> r Hr y Hy Hin; by destruct (Hnone _ Hin) | move=> _ i Hi; by destruct (Hnone _ Hi)].
     - symmetry. rewrite union_comm_L. exact (subseteq_union_1_L _ _ Hsub).
     - rewrite difference_diag_L. apply disjoint_empty_l.
     - rewrite difference_diag_L. apply ids_in_types_empty.
@@ -146,23 +196,52 @@ Proof using Type*.
   wp_for "IH".
   wp_if_destruct; last first.
   { iApply ("HΦ" $! p_i locs_i cov tombstoned_i changed_i). simpl. iFrame "Hruns Hchanges". iPureIntro.
-    split_and!; [exact Hfacts | | exact Htsub | exact Hcsub | exact Htomb | exact Hfresh | exact Hcover | exact Hckeys].
-    move=> Hnw Hcov i Hi. apply (Hcovj Hnw Hcov i).
-    move: Hi. rewrite !range_ids_elem.
-    have -> : uint.nat (w64_word_instance.(word.sub) cur dclock)
-            = (uint.nat cur - uint.nat dclock)%nat by word.
-    move: n Hnw. rewrite /range_no_overflow /= => Hstop Hnw2. word. }
+    split_and!; [exact Hfacts | | exact (conj Htsub (conj Htomb Hfresh)) | exact Hcsub | exact Hcover | exact Hckeys].
+    move=> Hnw. destruct (Hcovj Hnw) as [Hdead Hcovered].
+    have Hwhole : range_ids client dclock dlen
+                ⊆ range_ids client dclock (w64_word_instance.(word.sub) cur dclock).
+    { move=> i. rewrite !range_ids_elem.
+      have -> : uint.nat (w64_word_instance.(word.sub) cur dclock)
+              = (uint.nat cur - uint.nat dclock)%nat by word.
+      move: n Hnw. rewrite /range_no_overflow /= => Hstop Hnw2. word. }
+    split_and!.
+    - move=> r Hr y Hy Hin. exact (Hdead r Hr y Hy (Hwhole _ Hin)).
+    - move=> i /elem_of_difference [Hi Hkept]. destruct cov; last by destruct (Hkept Hi).
+      exact (Hcovered eq_refl i (Hwhole _ Hi)).
+    - destruct cov; [apply empty_subseteq | done].
+    - rewrite -/(pool_tombstoned p_i) -/(pool_tombstoned p) Htomb.
+      apply union_least; [apply union_subseteq_l |]. etrans; [exact (Honly Hnw) |].
+      apply union_mono; [exact Hsub | done]. }
   wp_apply wp_NewId.
   wp_apply (wp_store__GetNode_state s _ (MkStoreState client0 k0 locs_i p_i bind pend pdel)
               with "[$Hpkg $Hruns]").
   iIntros (nl found) "(Hruns & %Hres)". simpl in Hres.
   wp_auto.
   destruct found; last first.
-  { wp_auto. wp_for_post.
+  { iDestruct (own_store_state_run_wf with "Hruns") as %Hwf_none. simpl in Hwf_none.
+    wp_auto. wp_for_post.
     iFrame "HΦ s client end tr".
     iExists (w64_word_instance.(word.add) cur (W64 1)), false, locs_i, p_i, tombstoned_i, changed_i.
     iFrame "Hcur Hcov Hruns Hchanges". iPureIntro.
-    split_and!; [word | by move=> _ | exact Hfacts | exact Htsub | exact Hcsub | exact Htomb | exact Hfresh | exact Hcover | exact Hckeys]. }
+    split_and!; [word | | exact Hfacts | exact Htsub | exact Hcsub | exact Htomb | exact Hfresh | exact Honly | exact Hcover | exact Hckeys].
+    (* no char has the id [cur], so the report grows by it for free *)
+    move=> Hnw. split; last done.
+    move=> r Hr y Hy Hin.
+    destruct (decide (clock (item_id y) < uint.nat cur)%nat) as [Hold | Hnew].
+    - apply (proj1 (Hcovj Hnw) r Hr y Hy). move: Hin. rewrite !range_ids_elem.
+      move=> [Hcid [Hlo _]]. split_and!; [exact Hcid | exact Hlo | word].
+    - exfalso.
+      have Hid : item_id y = MkYjsId (uint.nat client) (uint.nat cur).
+      { move: Hin. rewrite range_ids_elem. destruct (item_id y) as [cid clk]. simpl in *.
+        move=> [-> [_ Hhi]]. f_equal.
+        move: Hhi Hnw l. rewrite /range_no_overflow. word. }
+      apply elem_of_all_runs in Hr as (q & tm & Hq & Hr).
+      have Hrmem : r ∈ all_runs p_i by (apply elem_of_all_runs; exists q, tm).
+      apply list_elem_of_lookup in Hr as [kr Hkr].
+      apply (Hres q kr). exists tm, r. split_and!; [exact Hq | exact Hkr |].
+      apply (char_ids_run_covers r _ (Hwf_none r Hrmem)).
+      rewrite /toYjsId /= -Hid /char_ids elem_of_list_to_set.
+      apply list_elem_of_fmap. by exists y. }
   destruct Hres as (pw & kw & Hcovw & Hlocw).
   wp_auto.
   wp_apply wp_NewId.
@@ -258,6 +337,7 @@ Proof using Type*.
     iIntros "[Hruns Hchanges]".
     iEval (simpl) in "Hruns".
     set (p3 := <[pw := MkTypeModel (<[kR := flip_run rL]> (tm_runs tmL))]> p2).
+    iDestruct (own_store_state_run_pool_invs with "Hruns") as %Hrpi3. simpl in Hrpi3.
     have Htomb3 : pool_tombstoned p3 = pool_tombstoned p ∪ (if run_deleted rL then tombstoned_i else tombstoned_i ∪ char_ids (run_items rL))
       := pool_tombstoned_flip_record p2 pw tmL kR rL _ _ HpL HrL Htomb2.
     have Hcover3 := ids_in_types_flip_record p2 pw tmL kR rL tombstoned tombstoned_i changed_i HpL HrL Hcover2.
@@ -271,7 +351,6 @@ Proof using Type*.
     { eapply pool_after_delete_trans; first exact (pool_after_split_delete _ _ _ _ Hstep1).
       eapply pool_after_delete_trans; first exact (pool_after_split_delete _ _ _ _ Hstep2).
       exact (pool_after_delete_flip p2 pw tmL kR rL HpL HrL). }
-    have Hdk3 : dead_kept p_i p3 := proj1 (proj2 (proj2 (proj2 Hstep3))).
     have HrLcl' : run_client rL = uint.nat client.
     { rewrite /run_client HrLid HrRid //. }
     have HrLclk : run_clock rL = uint.nat cur.
@@ -286,6 +365,12 @@ Proof using Type*.
       | (destruct (run_deleted rL) eqn:HdL; [exact Hfresh
          | exact (fresh_tombstones_flip p p2 pw tmL kR rL tombstoned tombstoned_i Hrpi2 HpL HrL HdL
                     ltac:(rewrite Htomb2; apply union_subseteq_l) Hfresh)])
+      | (* the node lies inside the range *)
+        (move=> Hnw; destruct (run_deleted rL); [exact (Honly Hnw) |];
+         apply union_least; [exact (Honly Hnw) |]; move=> i Hi; apply elem_of_union_r;
+         move: (char_ids_run_covers rL i HrLwf Hi); rewrite /run_covers HrLendn HrLcl' HrLclk range_ids_elem;
+         move=> [-> [Hlo Hhi]]; split_and!; [done | lia |];
+         move: Hhi Hnw; rewrite /range_no_overflow /=; word)
       | exact Hcover3 | ].
     2: { move=> q Hq. destruct (run_deleted rL).
          - destruct (Hckeys q Hq) as [Hold | Hsome]; [by left | right].
@@ -296,22 +381,18 @@ Proof using Type*.
            + apply elem_of_singleton in Hq as ->. right. rewrite /p3 lookup_insert_eq. by eexists. }
     (* the record grows by the truncated node's chars, which reach exactly
        the end of the requested range *)
-      move=> Hnw Hcov i Hi.
-      move: Hi. rewrite range_ids_elem /=.
-      move=> [Hcid [Hlo Hhi]].
-      destruct (decide (clock i < uint.nat cur)%nat) as [Hold | Hnew].
-      * apply (ids_tombstoned_dead_kept _ _ _ Hdk3 (Hcovj Hnw Hcov)).
-        rewrite range_ids_elem /=. split_and!; [exact Hcid | | ].
-        -- move: Hlo. rewrite /=. word.
-        -- word.
-      * exists (flip_run rL). split_and!.
-        -- apply (elem_of_all_runs_insert p2 pw tmL _ _ HpL). left. simpl.
-           apply list_elem_of_insert. exact (lookup_lt_Some _ _ _ HrL).
-        -- done.
-        -- rewrite flip_run_items.
-           apply (run_covers_char_ids rL i HrLwf).
-           rewrite /run_covers HrLendn HrLcl' HrLclk. split_and!; [by rewrite Hcid | lia |].
-           move: Hhi Hnw. rewrite /range_no_overflow /=. word.
+      move=> Hnw.
+      apply (range_deleted_step client dclock cur (w64_word_instance.(word.add) dclock dlen) cov p_i p3
+               Hrpi3 Hstep3 Hcurb (Z.lt_le_incl _ _ Hcurlt) (Hcovj Hnw)).
+      move=> i. rewrite range_ids_elem /=. move=> [Hcid [Hlo Hhi]].
+      exists (flip_run rL). split_and!.
+      * apply (elem_of_all_runs_insert p2 pw tmL _ _ HpL). left. simpl.
+        apply list_elem_of_insert. exact (lookup_lt_Some _ _ _ HrL).
+      * done.
+      * rewrite flip_run_items.
+        apply (run_covers_char_ids rL i HrLwf).
+        rewrite /run_covers HrLendn HrLcl' HrLclk. split_and!; [by rewrite Hcid | lia |].
+        move: Hhi Hnw. rewrite /range_no_overflow /=. word.
   - (* the node ends inside the range: tombstone it whole *)
     iDestruct (own_store_state_run_pool_invs with "Hruns") as %Hrpi1.
     wp_apply (wp_Transaction__deleteNode_store tr s (MkStoreState client0 k0 locs1 p1 bind pend pdel)
@@ -319,6 +400,7 @@ Proof using Type*.
     iIntros "[Hruns Hchanges]".
     iEval (simpl) in "Hruns".
     set (p3 := <[pw := MkTypeModel (<[kR := flip_run rR]> (tm_runs tmR))]> p1).
+    iDestruct (own_store_state_run_pool_invs with "Hruns") as %Hrpi3. simpl in Hrpi3.
     have Htomb3 : pool_tombstoned p3 = pool_tombstoned p ∪ (if run_deleted rR then tombstoned_i else tombstoned_i ∪ char_ids (run_items rR))
       := pool_tombstoned_flip_record p1 pw tmR kR rR _ _ HpR HrR Htomb1.
     have Hcover3 := ids_in_types_flip_record p1 pw tmR kR rR tombstoned tombstoned_i changed_i HpR HrR Hcover1.
@@ -332,7 +414,6 @@ Proof using Type*.
     have Hstep3 : pool_after_delete p_i p3.
     { eapply pool_after_delete_trans; first exact (pool_after_split_delete _ _ _ _ Hstep1).
       exact (pool_after_delete_flip p1 pw tmR kR rR HpR HrR). }
-    have Hdk3 : dead_kept p_i p3 := proj1 (proj2 (proj2 (proj2 Hstep3))).
     have Hcurstep : uint.nat (w64_word_instance.(word.add) ivR.(yjs.item.id').(yjs.id.clock')
                        (W64 (length (items_string (run_items rR)))))
                   = (uint.nat cur + length (run_items rR))%nat.
@@ -344,6 +425,12 @@ Proof using Type*.
       | (destruct (run_deleted rR) eqn:HdR; [exact Hfresh
          | exact (fresh_tombstones_flip p p1 pw tmR kR rR tombstoned tombstoned_i Hrpi1 HpR HrR HdR
                     ltac:(rewrite Htomb1; apply union_subseteq_l) Hfresh)])
+      | (* the node lies inside the range *)
+        (move=> Hnw; destruct (run_deleted rR); [exact (Honly Hnw) |];
+         apply union_least; [exact (Honly Hnw) |]; move=> i Hi; apply elem_of_union_r;
+         move: (char_ids_run_covers rR i HrRwf Hi); rewrite /run_covers HrRcl HrRclk range_ids_elem;
+         move=> [-> [Hlo Hhi]]; split_and!; [done | lia |];
+         move: Hhi Hcurstep Hcurb Hnw; rewrite /range_no_overflow /=; word)
       | exact Hcover3 | ].
     2: { move=> q Hq. destruct (run_deleted rR).
          - destruct (Hckeys q Hq) as [Hold | Hsome]; [by left | right].
@@ -353,30 +440,28 @@ Proof using Type*.
              exact (proj1 (proj2 Hstep3) q Hsome).
            + apply elem_of_singleton in Hq as ->. right. rewrite /p3 lookup_insert_eq. by eexists. }
     (* the record grows by exactly this node's chars *)
-      move=> Hnw Hcov i Hi.
-      move: Hi. rewrite range_ids_elem /=.
-      move=> [Hcid [Hlo Hhi]].
-      destruct (decide (clock i < uint.nat cur)%nat) as [Hold | Hnew].
-      * apply (ids_tombstoned_dead_kept _ _ _ Hdk3 (Hcovj Hnw Hcov)).
-        rewrite range_ids_elem /=. split_and!; [exact Hcid | | ].
-        -- move: Hlo. rewrite /=. word.
-        -- word.
-      * exists (flip_run rR). split_and!.
-        -- apply (elem_of_all_runs_insert p1 pw tmR _ _ HpR). left. simpl.
-           apply list_elem_of_insert. exact (lookup_lt_Some _ _ _ HrR).
-        -- done.
-        -- rewrite flip_run_items.
-           apply (run_covers_char_ids rR i HrRwf).
-           rewrite /run_covers HrRcl HrRclk. split_and!; [by rewrite Hcid | lia |].
-           move: Hhi Hcurstep Hcurb Hnw. rewrite /range_no_overflow /=. word.
+      move=> Hnw.
+      have Hcurle : (uint.Z cur <= uint.Z (w64_word_instance.(word.add) ivR.(yjs.item.id').(yjs.id.clock')
+                       (W64 (length (items_string (run_items rR))))))%Z by (rewrite Hnext; lia).
+      apply (range_deleted_step client dclock cur _ cov p_i p3 Hrpi3 Hstep3 Hcurb Hcurle (Hcovj Hnw)).
+      move=> i. rewrite range_ids_elem /=. move=> [Hcid [Hlo Hhi]].
+      exists (flip_run rR). split_and!.
+      * apply (elem_of_all_runs_insert p1 pw tmR _ _ HpR). left. simpl.
+        apply list_elem_of_insert. exact (lookup_lt_Some _ _ _ HrR).
+      * done.
+      * rewrite flip_run_items.
+        apply (run_covers_char_ids rR i HrRwf).
+        rewrite /run_covers HrRcl HrRclk. split_and!; [by rewrite Hcid | lia |].
+        move: Hhi Hcurstep Hcurb Hnw. rewrite /range_no_overflow /=. word.
 Qed.
 
-(** [store.applyDeleteSpans]: apply a batch of decoded spans on top of the
-    buffered ones and keep the ones that did not land in full. Safety-shaped
-    like [deleteRange]: the pool steps by [pool_after_delete]; which spans
-    stay buffered is existential (pinning it needs the per-char coverage the
-    delete set records, D3), but every span that landed has its ids in the
-    tombstone record [D].
+(** [Transaction.applyDeleteSpans] at the pool: apply a batch of decoded
+    spans on top of the buffered ones and keep the ones that did not land in
+    full. The pool steps by [pool_after_delete]. Which spans stay buffered is
+    existential, but no id is lost ([deletions_applied]): after the pass no
+    live char has an id of the buffered or received spans, each of these ids
+    is tombstoned here or still buffered, and no other char is tombstoned by
+    the pass.
 
     The buffer's own spans and the batch's are both consumed as VALUES (a
     span is a triple of machine words), so the batch comes back untouched
@@ -385,6 +470,7 @@ Qed.
     (sp_sl : slice.t) (dq : dfrac) (spans : list delete_span)
     (inserted tombstoned : gset YjsId) (changed : gset loc) :
   tombstoned ⊆ pool_tombstoned (ss_pool state) ->
+  (∀ sp, sp ∈ ss_pending_deletes state ++ spans -> delete_span_no_overflow sp) ->
   {{{ is_pkg_init yjs ∗ own_store_state s 1 state ∗ own_delete_spans sp_sl dq spans ∗
       own_transaction_changes tr s inserted tombstoned changed }}}
     tr @! (go.PointerType yjs.Transaction) @! "applyDeleteSpans" #sp_sl
@@ -395,20 +481,17 @@ Qed.
       own_delete_spans sp_sl dq spans ∗
       own_transaction_changes tr s inserted tombstoned' changed' ∗
       ⌜pool_after_delete (ss_pool state) p'⌝ ∗
-      ⌜∃ D : gset YjsId,
-         ids_tombstoned D (all_runs p') ∧
-         (∀ sp, sp ∈ ss_pending_deletes state ++ spans -> delete_span_no_overflow sp ->
-            delete_span_ids sp ⊆ D ∪ delete_batch_ids rest)⌝ ∗
+      ⌜deletions_applied (delete_batch_ids (ss_pending_deletes state ++ spans))
+         (delete_batch_ids rest) (all_runs (ss_pool state)) (all_runs p')⌝ ∗
       (* the transaction's record of the sweep, as [wp_Transaction__deleteRange] *)
-      ⌜tombstoned ⊆ tombstoned'⌝ ∗ ⌜changed ⊆ changed'⌝ ∗
-      ⌜pool_tombstoned p' = pool_tombstoned (ss_pool state) ∪ tombstoned'⌝ ∗
-      ⌜(tombstoned' ∖ tombstoned) ## pool_tombstoned (ss_pool state)⌝ ∗
+      ⌜tombstone_pass (pool_tombstoned (ss_pool state)) tombstoned (pool_tombstoned p') tombstoned'⌝ ∗
+      ⌜changed ⊆ changed'⌝ ∗
       ⌜ids_in_types p' (tombstoned' ∖ tombstoned) changed'⌝ ∗
       ⌜∀ q, q ∈ changed' -> q ∈ changed ∨ is_Some (p' !! q)⌝ }}}.
 Proof using Type*.
-  move=> Hsub.
+  move=> Hsub Hfits.
   iIntros (Φ) "(#Hpkg & Hruns & Hsp & Hchanges) HΦ".
-  destruct state as [client0 k0 locs p bind pend pdel]. simpl.
+  destruct state as [client0 k0 locs p bind pend pdel]. simpl in *.
   iDestruct "Hruns" as "(Hfields0 & %Hinvs0)".
   iEval (simpl) in "Hfields0".
   have Hrpi0 : pool_invs p := proj1 Hinvs0.
@@ -422,7 +505,7 @@ Proof using Type*.
   simpl in Hpdelmodel.
   (* the pure lists ARE the denotations of the concrete ones; substituting
      them away keeps the rest of the proof over the structs the loop walks *)
-  subst pdel spans.
+  subst pdel spans. rewrite -fmap_app in Hfits.
   iDestruct (own_transaction_changes_store_acc with "Hchanges") as "[Htrstore Hchangesback]".
   wp_method_call. wp_call. wp_call. wp_auto.
   iDestruct ("Hchangesback" with "Htrstore") as "Hchanges".
@@ -460,10 +543,15 @@ Proof using Type*.
       "Hchanges" ∷ own_transaction_changes tr s inserted tombstoned_j changed_j ∗
       "%Hjb" ∷ ⌜(uint.nat j <= length (pdel_vs ++ spans_vs))%nat⌝ ∗
       "%HdelDj" ∷ ⌜ids_tombstoned Dj (all_runs p_j)⌝ ∗
-      "%HspanDj" ∷ ⌜∀ sp, sp ∈ take (uint.nat j) (pdel_vs ++ spans_vs) ->
-          delete_span_no_overflow (delete_span_of_val sp) ->
-          delete_span_ids (delete_span_of_val sp)
+      "%HspanDj" ∷ ⌜delete_batch_ids (delete_span_of_val <$> take (uint.nat j) (pdel_vs ++ spans_vs))
             ⊆ Dj ∪ delete_batch_ids (delete_span_of_val <$> rest_vs)⌝ ∗
+      "%Hrestj" ∷ ⌜delete_batch_ids (delete_span_of_val <$> rest_vs)
+            ⊆ delete_batch_ids (delete_span_of_val <$> take (uint.nat j) (pdel_vs ++ spans_vs))⌝ ∗
+      "%Hdeadj" ∷ ⌜delete_set_tombstoned
+            (delete_batch_ids (delete_span_of_val <$> take (uint.nat j) (pdel_vs ++ spans_vs)))
+            (all_runs p_j)⌝ ∗
+      "%Honlyj" ∷ ⌜pool_tombstoned p_j ⊆ pool_tombstoned p
+            ∪ delete_batch_ids (delete_span_of_val <$> take (uint.nat j) (pdel_vs ++ spans_vs))⌝ ∗
       "%Hfactsj" ∷ ⌜pool_after_delete p p_j⌝ ∗
       "%Htsubj" ∷ ⌜tombstoned ⊆ tombstoned_j⌝ ∗
       "%Hcsubj" ∷ ⌜changed ⊆ changed_j⌝ ∗
@@ -481,14 +569,14 @@ Proof using Type*.
         iExists slice.nil. iFrame "Hpddelf". iExists [].
         iSplitL; [iApply own_slice_nil | iSplitL; [iApply own_slice_cap_nil | done]]. }
       iPureIntro.
-      split_and!; [word | | | exact (pool_after_delete_refl p) | done | done
+      rewrite (_ : uint.nat (W64 0) = 0%nat); last word.
+      rewrite take_0 /delete_batch_ids /=.
+      split_and!; [lia | (move=> i0 Hi0; exfalso; set_solver) | apply empty_subseteq | done
+                  | (move=> r _ y _ Hin; exfalso; set_solver) | apply union_subseteq_l
+                  | exact (pool_after_delete_refl p) | done | done
                   | (symmetry; rewrite union_comm_L; exact (subseteq_union_1_L _ _ Hsub))
                   | (rewrite difference_diag_L; apply disjoint_empty_l)
-                  | (rewrite difference_diag_L; apply ids_in_types_empty) | (move=> q Hq; by left)].
-      - move=> i0 Hi0. exfalso. set_solver.
-      - move=> sp0 Hsp0. exfalso. move: Hsp0.
-        rewrite (_ : uint.nat (W64 0) = 0%nat); last word.
-        rewrite take_0. apply elem_of_nil. }
+                  | (rewrite difference_diag_L; apply ids_in_types_empty) | (move=> q Hq; by left)]. }
     wp_for "IH".
     iDestruct (own_slice_len with "Hall") as %[Halllen _].
     iDestruct "Hruns" as "(Hfieldsj & %Hinvsj)".
@@ -511,14 +599,15 @@ Proof using Type*.
         iFrame "Hclient Hclock HdeletedSet Hitems Hregistry Htypes Hpending Hpdeletes". }
       iSplitL "Hspsl2 Hspcap2"; first (iExists spans_vs; by iFrame "Hspsl2 Hspcap2").
       iSplitL "Hchanges"; first iExact "Hchanges".
-      iPureIntro. split_and!; [exact Hfactsj | | exact Htsubj | exact Hcsubj | exact Htombj | exact Hfreshj | exact Hcoverj | exact Hckeysj].
-      exists Dj. split; first exact HdelDj.
-      (* transport the record from the decoded structs to the spans they
-         denote *)
-      move=> sp Hsp Hnw.
-      rewrite -fmap_app in Hsp.
-      apply list_elem_of_fmap in Hsp as (v & -> & Hv).
-      apply (HspanDj v); [by rewrite take_ge; last word | exact Hnw]. }
+      (* the loop has seen the whole batch *)
+      rewrite take_ge in HspanDj Hrestj Hdeadj Honlyj; last word.
+      iPureIntro. rewrite -fmap_app.
+      split_and!; [exact Hfactsj | | exact (conj Htsubj (conj Htombj Hfreshj)) | exact Hcsubj
+                  | exact Hcoverj | exact Hckeysj].
+      split_and!; [exact Hdeadj | | exact Hrestj | exact Honlyj].
+      move=> i0 /elem_of_difference [Hi0 Hkept].
+      destruct (proj1 (elem_of_union _ _ _) (HspanDj i0 Hi0)) as [HD | Hrest0];
+        [exact (HdelDj i0 HD) | by destruct (Hkept Hrest0)]. }
     (* retry one span *)
     destruct ((pdel_vs ++ spans_vs) !! uint.nat j) as [sp|] eqn:Hsp; last first.
     { exfalso. apply lookup_ge_None in Hsp. word. }
@@ -540,7 +629,8 @@ Proof using Type*.
       iFrame "Hclient Hclock HdeletedSet Hitems Hregistry Htypes Hpending".
       iExists pd_sl. iFrame "Hpddelf Hpdnil". }
     iIntros (p_j' locs_j' cov tombstoned_j' changed_j')
-      "(Hruns & Hchanges & %Hfactsj' & %Hcovj' & %Htsub' & %Hcsub' & %Htomb' & %Hfresh' & %Hcover' & %Hckeys')".
+      "(Hruns & Hchanges & %Hfactsj' & %Hcovj' & %Hpass' & %Hcsub' & %Hcover' & %Hckeys')".
+    destruct Hpass' as (Htsub' & Htomb' & Hfresh').
     iEval (simpl) in "Hruns".
     have Hfactsj'' : pool_after_delete p p_j'
       := pool_after_delete_trans _ _ _ Hfactsj Hfactsj'.
@@ -582,23 +672,39 @@ Proof using Type*.
     { rewrite (_ : uint.nat (w64_word_instance.(word.add) j (W64 1))
                  = S (uint.nat j)); last word.
       apply (take_S_r _ _ sp). exact Hsp. }
+    have Hnw : delete_span_no_overflow (delete_span_of_val sp).
+    { apply Hfits. apply list_elem_of_fmap. exists sp. split; [done | exact (list_elem_of_lookup_2 _ _ _ Hsp)]. }
+    destruct (Hcovj' Hnw) as (Hdead' & Hcovered' & _ & Honly').
+    have Hidsstep : delete_batch_ids (delete_span_of_val <$> take (uint.nat (w64_word_instance.(word.add) j (W64 1)))
+                                        (pdel_vs ++ spans_vs))
+                  = delete_batch_ids (delete_span_of_val <$> take (uint.nat j) (pdel_vs ++ spans_vs))
+                      ∪ delete_span_ids (delete_span_of_val sp).
+    { by rewrite Htakestep fmap_app delete_batch_ids_snoc. }
+    (* no live char has an id of a span seen so far: the old spans' ids by the
+       refinement, this one's by the report *)
+    have Hdeadj' : delete_set_tombstoned
+        (delete_batch_ids (delete_span_of_val <$> take (uint.nat (w64_word_instance.(word.add) j (W64 1)))
+                             (pdel_vs ++ spans_vs))) (all_runs p_j').
+    { rewrite Hidsstep. apply delete_set_tombstoned_union; [| exact Hdead'].
+      exact (delete_set_tombstoned_refine _ p_j p_j' (proj1 (proj2 (proj2 Hfactsj'))) Hdeadj). }
+    (* what the pass tombstoned so far has an id of a span seen so far *)
+    have Honlyj' : pool_tombstoned p_j' ⊆ pool_tombstoned p
+        ∪ delete_batch_ids (delete_span_of_val <$> take (uint.nat (w64_word_instance.(word.add) j (W64 1)))
+                             (pdel_vs ++ spans_vs)).
+    { rewrite Hidsstep (assoc_L (∪)). etrans; [exact Honly' |]. apply union_mono; [exact Honlyj | done]. }
     destruct cov.
     - (* the span landed in full: drop it, and record its ids *)
       wp_auto. wp_for_post.
       iFrame "HΦ s tr Hspsl2 Hspcap2 Hallp Hallcap".
       iExists (w64_word_instance.(word.add) j (W64 1)), rest_sl, rest_vs, locs_j', p_j',
-        (Dj ∪ (if decide (delete_span_no_overflow (delete_span_of_val sp)) then delete_span_ids (delete_span_of_val sp) else ∅)),
+        (Dj ∪ delete_span_ids (delete_span_of_val sp)),
         tombstoned_j', changed_j'.
       iFrame "Hj Hrestp Hrest Hrestcap Hall Hruns Hchanges".
-      iPureIntro. split_and!; [word | | | exact Hfactsj'' | exact Htsubj' | exact Hcsubj' | exact Htombj' | exact Hfreshj' | exact Hcoverj' | exact Hckeysj'].
+      iPureIntro. split_and!; [word | | | | exact Hdeadj' | exact Honlyj' | exact Hfactsj'' | exact Htsubj' | exact Hcsubj' | exact Htombj' | exact Hfreshj' | exact Hcoverj' | exact Hckeysj'].
       + move=> i0 /elem_of_union [Hi0 | Hi0]; first exact (Hmove Dj HdelDj i0 Hi0).
-        destruct (decide (delete_span_no_overflow (delete_span_of_val sp))) as [Hnw | _]; last set_solver.
-        exact (Hcovj' Hnw eq_refl i0 Hi0).
-      + move=> sp' Hsp' Hnw'.
-        rewrite Htakestep in Hsp'. apply elem_of_app in Hsp' as [Hsp' | Hsp'].
-        * have := HspanDj sp' Hsp' Hnw'. set_solver.
-        * apply list_elem_of_singleton in Hsp' as ->.
-          rewrite decide_True //. set_solver.
+        exact (Hcovered' i0 (proj2 (elem_of_difference _ _ _) (conj Hi0 (not_elem_of_empty i0)))).
+      + rewrite Hidsstep. clear -HspanDj. set_solver.
+      + rewrite Hidsstep. clear -Hrestj. set_solver.
     - (* not covered yet: keep it buffered *)
       wp_auto.
       wp_apply wp_slice_literal. iSplitR; first done.
@@ -610,20 +716,11 @@ Proof using Type*.
       iExists (w64_word_instance.(word.add) j (W64 1)), rest_sl', (rest_vs ++ [sp]), locs_j', p_j',
         Dj, tombstoned_j', changed_j'.
       iFrame "Hj Hrestp Hrest Hrestcap Hall Hruns Hchanges".
-      iPureIntro. split_and!; [word | exact (Hmove Dj HdelDj) | | exact Hfactsj'' | exact Htsubj' | exact Hcsubj' | exact Htombj' | exact Hfreshj' | exact Hcoverj' | exact Hckeysj'].
-      have Hgrow : delete_batch_ids (delete_span_of_val <$> rest_vs)
-                 ⊆ delete_batch_ids (delete_span_of_val <$> (rest_vs ++ [sp])).
-      { apply delete_batch_ids_mono => x Hx. rewrite fmap_app.
-        apply elem_of_app. by left. }
-      move=> sp' Hsp' Hnw'.
-      rewrite Htakestep in Hsp'. apply elem_of_app in Hsp' as [Hsp' | Hsp'].
-      + have := HspanDj sp' Hsp' Hnw'. set_solver.
-      + (* the span just buffered: its ids are in the new leftover *)
-        apply list_elem_of_singleton in Hsp' as ->.
-        have Hin : delete_span_of_val sp ∈ delete_span_of_val <$> (rest_vs ++ [sp]).
-        { apply list_elem_of_fmap. exists sp. split; first done.
-          apply elem_of_app. right. apply list_elem_of_here. }
-        have := delete_span_ids_subseteq_batch _ _ Hin. set_solver. }
+      iPureIntro.
+      rewrite (fmap_app delete_span_of_val rest_vs [sp]) delete_batch_ids_snoc.
+      split_and!; [word | exact (Hmove Dj HdelDj) | | | exact Hdeadj' | exact Honlyj' | exact Hfactsj'' | exact Htsubj' | exact Hcsubj' | exact Htombj' | exact Hfreshj' | exact Hcoverj' | exact Hckeysj'].
+      + rewrite Hidsstep. clear -HspanDj. set_solver.
+      + rewrite Hidsstep. clear -Hrestj. set_solver. }
   (* copy one span into [all] *)
   destruct (spans_vs !! uint.nat i) as [sp|] eqn:Hsp; last first.
   { exfalso. apply lookup_ge_None in Hsp. word. }
@@ -649,10 +746,10 @@ Proof using Type*.
   iFrame "Hall". iPureIntro. word.
 Qed.
 
-(** The public form of the wire delete step: the store's data and the
-    transaction's record in, both out, the tombstone state grown by exactly
-    what the record says, the fresh tombstones live before (what the
-    transaction's start relation needs, [transaction_start_tombstone]).
+(** The wire delete step over the store's data and the transaction's record,
+    both in and both out: the tombstone state grown by exactly what the
+    record says, the fresh tombstones live before (what the transaction's
+    start relation needs, [transaction_start_tombstone]).
     Deletes are model no-ops in the insert-only document model (they only
     flip tombstone bits and split runs), which is why the rest of the data
     predicate is preserved: the per-type item lists [tm_arr] do not move, so
@@ -662,44 +759,51 @@ Qed.
     is a pool key), so the record's [changed] grows by exactly those names
     and the record's coverage clause survives.
 
-    The inner loop's per-span coverage record is dropped here, deliberately:
-    with the leftover buffer hidden it says only "there is a set the landed
-    spans are inside", a receipt the empty set satisfies (PR #99). Making it
-    enforceable wants the delete-side analogue of [is_accepted], its own
-    milestone. *)
+    The delete set grows by every buffered and every received id
+    ([own_delete_set_sweep], issue #133), those that are still buffered
+    included: the ones that are here were just tombstoned, and the buffer
+    answers for the others. The certificate of the received ids is what lets
+    the buffer hold them ([is_delete_set_certified]). *)
 #[local] Lemma wp_Transaction__applyDeleteSpans_data (tr s_loc : loc) (γs : store_names)
     (γh : history_names) (c : ClientId) (h : list Ev) (m : DocModel)
     (pend : list (TId * IntegrateInput (A := A)))
     (deleted inserted tombstoned : gset YjsId) (changed : gset P)
     (sp_sl : slice.t) (dq : dfrac) (spans : list delete_span) :
   {{{ is_pkg_init yjs ∗
-      own_store_data s_loc γs γh c h m pend deleted ∗
+      own_store_data_when false s_loc γs γh c h m pend deleted ∗
       own_transaction_record tr s_loc γs m deleted inserted tombstoned changed ∗
-      own_delete_spans sp_sl dq spans }}}
+      own_delete_spans sp_sl dq spans ∗
+      is_delete_set_certified (A := A) (P := P) γh (delete_batch_ids spans) }}}
     tr @! (go.PointerType yjs.Transaction) @! "applyDeleteSpans" #sp_sl
   {{{ (deleted' tombstoned' : gset YjsId) (changed' : gset P), RET #();
       own_store_data s_loc γs γh c h m pend deleted' ∗
       own_transaction_record tr s_loc γs m deleted' inserted tombstoned' changed' ∗
       own_delete_spans sp_sl dq spans ∗
-      ⌜deleted ⊆ deleted'⌝ ∗ ⌜tombstoned ⊆ tombstoned'⌝ ∗ ⌜changed ⊆ changed'⌝ ∗
-      ⌜deleted' = deleted ∪ tombstoned'⌝ ∗ ⌜(tombstoned' ∖ tombstoned) ## deleted⌝ }}}.
+      ⌜tombstone_pass deleted tombstoned deleted' tombstoned'⌝ ∗ ⌜changed ⊆ changed'⌝ ∗
+      is_delete_set_lb γs (delete_batch_ids spans) }}}.
 Proof using Type*.
-  iIntros (Φ) "(#Hpkg & Hstore & Hrecord & Hsp) HΦ".
+  iIntros (Φ) "(#Hpkg & Hstore & Hrecord & Hsp & #Hspcert) HΦ".
   iApply wp_fupd.
   iDestruct "Hrecord" as (changed_locs) "Hrecord". iNamed "Hrecord". iNamed "Hstore".
   have Hsub : tombstoned ⊆ pool_tombstoned p by (rewrite -Hdeleted; exact Htombstoned_sub).
   (* the old marks name their types: read the bindings off the registry
      while the authority is at hand *)
   iDestruct (changed_types_bound_registered with "HtypesAuth Hchanged_bound") as %Hlocs_bound.
+  (* the certificate of everything the pass goes through *)
+  iAssert (is_delete_set_certified (A := A) (P := P) γh (delete_batch_ids (pdel ++ spans)))
+    as "#Hallcert".
+  { rewrite delete_batch_ids_app. iDestruct "Hbuffercert" as "[_ Hwaitingcert]".
+    iApply (is_delete_set_certified_union with "Hwaitingcert Hspcert"). }
+  iAssert (⌜∀ i, i ∈ delete_batch_ids (pdel ++ spans) -> (Z.of_nat (clock i) + 1 < 2^64)%Z⌝)%I
+    as %Hclocks; first by iDestruct "Hallcert" as "[$ _]".
   wp_apply (wp_Transaction__applyDeleteSpans_state tr s_loc (MkStoreState client k locs p bind pend pdel) sp_sl dq spans
-              inserted tombstoned changed_locs Hsub with "[$Hpkg $Hstate $Hsp $Hchanges]").
+              inserted tombstoned changed_locs Hsub (delete_batch_ids_no_overflow _ Hclocks)
+              with "[$Hpkg $Hstate $Hsp $Hchanges]").
   iIntros (p' locs' rest tombstoned' changed_locs')
-    "(Hstate & Hsp & Hchanges & %Hfacts & %_Hdels & %Htsub & %Hcsub & %Htomb & %Hfresh & %Hcover & %Hckeys)".
-  iEval (simpl) in "Hstate".
-  (* the tombstone-set invariant follows the delete: both surgeries the loop
-     performs (a split and a flip) only refine the live runs *)
+    "(Hstate & Hsp & Hchanges & %Hfacts & %Happlied & %Hpass & %Hcsub & %Hcover & %Hckeys)".
+  iEval (simpl) in "Hstate". simpl in Happlied, Hpass.
+  have Happlied0 := Happlied. destruct Happlied as (_ & Hswept & Hrest & _). destruct Hpass as (Htsub & Htomb & Hfresh).
   have Hlr : live_refine p p' := proj1 (proj2 (proj2 Hfacts)).
-  iDestruct (own_delete_set_refine γs m p p' Hlr with "Hdelete_set") as "Hdelete_set".
   (* equal domains and equal model lists, so the item-set authority is
      literally the same map *)
   iEval (rewrite -(pool_after_delete_seq_map p p' Hfacts)) in "Hseq".
@@ -710,6 +814,19 @@ Proof using Type*.
     := pool_next_clock_same_docs p p' c (uint.nat k) (proj1 Hfacts) (proj1 (proj2 Hfacts)) Hctr.
   iDestruct (own_store_state_run_pool_invs with "Hstate") as %Hrpi'.
   iDestruct (own_store_state_registry_coh with "Hstate") as %Hreg'.
+  simpl in Hrpi', Hreg'.
+  (* every id of the pass is an item of the document or still buffered *)
+  have Hsweptcoh : delete_set_coh (delete_batch_ids (pdel ++ spans)) m (delete_batch_ids rest).
+  { move=> i Hi. destruct (decide (i ∈ delete_batch_ids rest)) as [Hkept | Hkept]; [by right | left].
+    apply (pool_has_doc_model_has m bind p' i Hreg' Hregmodel').
+    destruct (Hswept i (proj2 (elem_of_difference _ _ _) (conj Hi Hkept))) as (r & Hr & _ & Hir).
+    exact (all_runs_pool_has p' r i Hr Hir). }
+  iMod (own_delete_set_sweep γs m p p' _ (delete_batch_ids rest) (delete_batch_ids (pdel ++ spans))
+          Hlr ltac:(rewrite delete_batch_ids_app; apply union_subseteq_l) Happlied0 Hsweptcoh
+          with "Hdelete_set") as "[Hdelete_set #Hlball]".
+  iAssert (is_update_certified γh (expand_inputs pend) (delete_batch_ids rest)) as "#Hbuffercert'".
+  { iSplit; first by iDestruct "Hbuffercert" as "[$ _]".
+    iApply (is_delete_set_certified_subseteq _ _ _ Hrest with "Hallcert"). }
   set (changed' := changed ∪ bound_names bind changed_locs').
   have Hnames : ∀ q, q ∈ changed_locs' -> ∃ nm, nm ∈ changed' ∧ bind !! nm = Some q.
   { move=> q Hq. destruct (Hckeys q Hq) as [Hold | Hsome].
@@ -722,17 +839,16 @@ Proof using Type*.
   iSplitL "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree".
   { iExists client, k, rest, locs', p', bind, acc.
     iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree".
-    iFrame "Hclientpin Hpendcert Hbinds".
+    iFrame "Hclientpin Hbuffercert' Hbinds".
     iPureIntro. split_and!;
       [exact Hclientc | exact Hpendroot | exact Hpendbnd | exact Hregmodel' | exact Hhcoh
       | exact Hctr' | exact Hacccoh | reflexivity]. }
   iSplitL "Hchanges"; last first.
-  { iPureIntro. split_and!.
-    - rewrite Hdeleted Htomb. apply union_subseteq_l.
-    - exact Htsub.
-    - apply union_subseteq_l.
-    - rewrite Htomb Hdeleted //.
-    - rewrite Hdeleted. exact Hfresh. }
+  { iSplit.
+    { iPureIntro. split_and!; [exact Htsub | rewrite Htomb Hdeleted // | rewrite Hdeleted; exact Hfresh]. }
+    iSplit; first (iPureIntro; apply union_subseteq_l).
+    rewrite delete_batch_ids_app /is_delete_set_lb.
+    iApply (auth_gset_frag_mono _ _ _ (union_subseteq_r _ _) with "Hlball"). }
   iExists changed_locs'. iFrame "Hchanges".
   iSplitR.
   { iApply (changed_types_bound_grow _ _ _ _ bind Hcsub with "Hbinds Hchanged_bound").
@@ -752,50 +868,51 @@ Proof using Type*.
       apply elem_of_union in Hi as [Hi | Hi]; [exfalso; apply Hnew; apply elem_of_union_l; exact Hi | exact Hi].
 Qed.
 
-(** [Transaction.applyDeleteSpans], the public form (issue #219): the
-    transaction taken and returned whole. Deletes replay no history and
-    move no model, so the replica history passes through untouched at the
-    same [h] and [m]; what the pass does to the tombstone bookkeeping is one
-    predicate, [tombstone_pass], which is also what carries the start
-    relation across it ([transaction_start_tombstone]). *)
+(** [Transaction.applyDeleteSpans] over the transaction whole (issue #219):
+    the transaction as [integrateStructs] left it
+    ([own_transaction_before_deletes]) in, [own_transaction] out. Deletes
+    replay no history and move no model, so the replica history passes
+    through untouched at the same [h] and [m]; what the pass does to the
+    tombstone bookkeeping is one predicate, [tombstone_pass], which is also
+    what carries the start relation across it
+    ([transaction_start_tombstone]). The batch comes with the certificate
+    of its ids, and the store promises in return that no read shows a
+    character it names ([is_delete_set_lb], issue #133). Private to
+    [Transaction]: its one caller is [applyUpdate]. *)
 Lemma wp_Transaction__applyDeleteSpans (tr s_loc : loc) (γs : store_names)
     (γh : history_names) (origin : go_string) (c : ClientId) (h : list Ev) (m : DocModel)
     (pend : list (TId * IntegrateInput (A := A)))
-    (deleted inserted tombstoned : gset YjsId) (changed : gset P)
-    (sp_sl : slice.t) (dq : dfrac) (spans : list delete_span) :
+    (deleted inserted tombstoned received_deletes : gset YjsId) (changed : gset P)
+    (sp_sl : slice.t) (dq : dfrac) :
   {{{ is_pkg_init yjs ∗
-      own_transaction tr s_loc γs γh origin c h m pend deleted inserted tombstoned changed ∗
-      own_delete_spans sp_sl dq spans }}}
+      own_transaction_before_deletes tr s_loc γs γh origin c h m pend deleted inserted tombstoned changed ∗
+      own_delete_ids sp_sl dq received_deletes ∗
+      is_delete_set_certified (A := A) (P := P) γh received_deletes }}}
     tr @! (go.PointerType yjs.Transaction) @! "applyDeleteSpans" #sp_sl
   {{{ (deleted' tombstoned' : gset YjsId) (changed' : gset P), RET #();
       own_transaction tr s_loc γs γh origin c h m pend deleted' inserted tombstoned' changed' ∗
-      own_delete_spans sp_sl dq spans ∗
-      ⌜tombstone_pass deleted tombstoned deleted' tombstoned'⌝ ∗ ⌜changed ⊆ changed'⌝ }}}.
+      own_delete_ids sp_sl dq received_deletes ∗
+      ⌜tombstone_pass deleted tombstoned deleted' tombstoned'⌝ ∗ ⌜changed ⊆ changed'⌝ ∗
+      is_delete_set_lb γs received_deletes }}}.
 Proof using Type*.
-  iIntros (Φ) "(#Hpkg & Htx & Hsp) HΦ".
-  iDestruct "Htx" as (state0 ds0 m0 deleted0) "Htx". iNamed "Htx".
-  iDestruct "Hstore" as "[Hcore Hobservers]".
-  iDestruct (own_store_data_build with "Hcore Hreplica_history") as "Hdata".
-  destruct Hpend_tomb as [Hpend_state Hdeleted_state].
-  iEval (rewrite Hpend_state) in "Hdata". iEval (rewrite -Hdeleted_state) in "Hdata".
-  clear Hpend_state Hdeleted_state.
+  iIntros (Φ) "(#Hpkg & Htx & Hsp & #Hspcert) HΦ".
+  iDestruct "Hsp" as (spans) "[Hsp <-]".
+  iDestruct "Htx" as (m0 deleted0) "Htx". iNamed "Htx".
   wp_apply (wp_Transaction__applyDeleteSpans_data tr s_loc γs γh c h m pend
               deleted inserted tombstoned changed sp_sl dq spans
-              with "[$Hpkg $Hdata $Hrecord $Hsp]").
+              with "[$Hpkg $Hdata $Hrecord $Hsp $Hspcert]").
   iIntros (deleted' tombstoned' changed')
-    "(Hdata & Hrecord & Hsp & %Hdsub & %Htsub & %Hcsub & %Hdeq & %Hdfresh)".
+    "(Hdata & Hrecord & Hsp & %Hpass & %Hcsub & #Hlb)".
   iApply ("HΦ" $! deleted' tombstoned' changed').
-  iFrame "Hsp".
+  iFrame "Hlb". iSplitR "Hsp"; last (iSplitL; [iExists spans; by iFrame "Hsp" | done]).
   iDestruct (own_store_data_split with "Hdata") as (state' ds') "(%Hface' & Hcore' & Hreplica_history')". destruct Hface' as [Hpend' Hdel'].
-  iSplitL; last (iPureIntro; split;
-    [exact (conj Htsub (conj Hdeq Hdfresh)) | exact Hcsub]).
   iExists state', ds', m0, deleted0.
   iSplitR; first (iPureIntro; split; [exact Hpend' | exact Hdel']).
   iSplitL "Hcore' Hobservers"; first iFrame "Hcore' Hobservers".
   iFrame "Hreplica_history' Horigin Hrecord".
   iPureIntro.
-  apply (transaction_start_tombstone m deleted deleted' inserted tombstoned tombstoned' m0 deleted0);
-    [exact Hstart | exact (conj Htsub (conj Hdeq Hdfresh))].
+  exact (transaction_start_tombstone m deleted deleted' inserted tombstoned tombstoned' m0 deleted0
+           Hstart Hpass).
 Qed.
 
 End transaction_deleteRange.

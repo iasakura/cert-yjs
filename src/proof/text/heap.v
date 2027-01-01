@@ -3,8 +3,8 @@
     Definitions
     - [is_Text t γs γh may_insert name L deleted_ids]: the handle is a [Text]
       on the store [γs] whose root type is called [name], whose item list
-      contains at least [L], and at least [deleted_ids] of whose item ids are
-      tombstoned. [may_insert] is the insert rule of the document the text
+      contains at least [L], and none of whose visible characters has an id in
+      [deleted_ids], now or later. [may_insert] is the insert rule of the document the text
       belongs to, the same parameter as [is_Doc]'s (issue #131).
       Persistent, and grow-only in both [L] and [deleted_ids]: the document
       state a handle holder knows is the pair, since a [Text]'s content is its
@@ -98,14 +98,12 @@ Local Notation DocModel := (gmap TId (list (YjsItem A))).
    the item-set auth → Unlock). *)
 
 (** Text handle (persistent), parameterized by a SORTED list [L] of known items
-    and a set [deleted_ids] of known-tombstoned ids of THIS root (a lower bound
-    of the store's monotone delete set, so a handle holder that deleted chars
-    keeps the knowledge that they are gone; both components only grow). The
-    deleted ids are ids of this root's items by the same mechanism that makes
-    [L] this root's items: a witness item set carried as a lower bound at the
-    same key [parent] ([deleted_items], hidden, and NOT required to be inside
-    [L], which is only what the holder happens to know):
-    reads ONLY its OWN fields ([store]/[inner], immutable ⇒ [↦□]) and delegates
+    and a set [deleted_ids] of known-deleted ids, a lower bound of the store's
+    monotone delete set ([is_delete_set_lb]): no read through the handle shows a
+    character with one of them. They are the ids of characters that the
+    holder deleted, or that a received update deleted ([is_Text_learn_deleted]),
+    and then the characters need not have arrived. Both components only grow.
+    The predicate reads ONLY its OWN fields ([store]/[inner], immutable ⇒ [↦□]) and delegates
     straight to [is_store_ref] (no Doc hop — Text holds [store] directly). The ghost
     is fed the item-SET of [L] ([is_type_lb] over [gset (YjsItem A)], a subset
     lower bound — grow-only, no [mra] needed), while [L] is required
@@ -128,7 +126,7 @@ Local Notation DocModel := (gmap TId (list (YjsItem A))).
 Definition is_Text (t : loc) (γs : store_names) (γh : history_names)
     (may_insert : go_string -> w16 -> Prop) (name : P)
     (L : list (YjsItem A)) (deleted_ids : gset YjsId) : iProp Σ :=
-  ∃ (tv : yjs.Text.t) (s_loc parent : loc) (deleted_items : list (YjsItem A)),
+  ∃ (tv : yjs.Text.t) (s_loc parent : loc),
     "Ht" ∷ t ↦□ tv ∗
     "%Hstore" ∷ ⌜tv.(yjs.Text.store') = s_loc⌝ ∗
     "%Hinner" ∷ ⌜tv.(yjs.Text.inner') = parent⌝ ∗
@@ -137,8 +135,6 @@ Definition is_Text (t : loc) (γs : store_names) (γh : history_names)
     "#Hbind" ∷ is_type_binding γs.(sn_types) name parent ∗
     "His_lb" ∷ is_type_lb γs.(sn_seq) parent (list_to_set L) ∗
     "#Hdeleted_lb" ∷ is_delete_set_lb γs deleted_ids ∗
-    "#Hdeleted_items" ∷ is_type_lb γs.(sn_seq) parent (list_to_set deleted_items) ∗
-    "%Hdeleted_known" ∷ ⌜deleted_ids ⊆ char_ids deleted_items⌝ ∗
     "%Hsorted" ∷ ⌜StronglySorted (λ x y : YjsItem A, YjsLt' (itemPtr x) (itemPtr y)) L⌝ ∗
     "%Hmay_insert" ∷ ⌜γs.(sn_may_insert) = may_insert⌝.
 
@@ -174,6 +170,21 @@ Lemma is_Text_delete_set_lb (t : loc) (γs : store_names) (γh : history_names)
     (may_insert : go_string -> w16 -> Prop) (name : P) (L : list (YjsItem A)) (deleted_ids : gset YjsId) :
   is_Text t γs γh may_insert name L deleted_ids -∗ is_delete_set_lb γs deleted_ids.
 Proof. iIntros "H". iNamed "H". iFrame "Hdeleted_lb". Qed.
+
+(** A handle learns of deletions: with the store's promise that the ids [S]
+    are deleted, whoever got it (a [Text.Delete], or a
+    [Doc.ApplySyncUpdate] whose update carried them), it knows them too, and
+    every read spec then says that the text read shows none of their
+    characters. *)
+Lemma is_Text_learn_deleted (t : loc) (γs : store_names) (γh : history_names)
+    (may_insert : go_string -> w16 -> Prop) (name : P) (L : list (YjsItem A)) (deleted_ids S : gset YjsId) :
+  is_Text t γs γh may_insert name L deleted_ids -∗ is_delete_set_lb γs S -∗
+  is_Text t γs γh may_insert name L (deleted_ids ∪ S).
+Proof.
+  iIntros "H #HS". iNamed "H". iExists tv, s_loc, parent.
+  iDestruct (is_delete_set_lb_union with "Hdeleted_lb HS") as "#Hunion".
+  iFrame "Ht His_store His_hist Hbind His_lb Hunion". done.
+Qed.
 
 (** The history invariant of the handle's deployment, on its own: what a
     holder of the handle hands to the document's operations that ask for it

@@ -111,7 +111,7 @@ Proof. rewrite /is_Mirror. apply _. Qed.
   |==> is_text_snapshot γs γh name [].
 Proof.
   iIntros "Htext #Hpin #Hlb".
-  iDestruct "Htext" as (tv s_loc parent deleted_items) "Htext". iNamed "Htext".
+  iDestruct "Htext" as (tv s_loc parent) "Htext". iNamed "Htext".
   iMod (auth_gset_frag_empty γs.(sn_delete_set)) as "#Hdellb".
   iModIntro. iExists parent, c, []. iFrame "Hbind Hpin Hlb".
   iSplit.

@@ -190,7 +190,7 @@ func (tr *Transaction) applyDeleteSpans(spans []deleteSpan) {
 }
 
 // integrateDecoded builds, repairs and integrates one decoded struct whose
-// dependencies have arrived: the ready branch of applyUpdate's drain,
+// dependencies have arrived: the ready branch of integrateStructs's drain,
 // extracted so the per-struct integration contract is provable in isolation
 // (mirrors the findIntegrationLeft / integrateCore extractions).
 func (tr *Transaction) integrateDecoded(ui updateItem) {
@@ -200,9 +200,26 @@ func (tr *Transaction) integrateDecoded(ui updateItem) {
 	tr.integrate(nil, it)
 }
 
-// applyUpdate integrates a decoded batch of insert structs, in any order and
-// under no causal-closure assumption, buffering what cannot integrate yet
-// (issue #40; y-octo: the Doc::apply_update fixpoint over UpdateIterator and
+// applyUpdate applies one decoded update: the structs, then the delete set
+// (yrs 0.27.2 TransactionMut::apply_update, src/transaction.rs:820; Yjs
+// v14.0.0-rc.18 the body of readUpdateV2, src/utils/encoding.js:246-303, which
+// runs integrateStructs and then readAndApplyDeleteSet). The deletes go
+// second because a span may target a struct that arrives in the same update,
+// and because a character that arrives now may be one that an earlier update
+// deleted: such a deletion waits in the store's pendingDeletes, and
+// applyDeleteSpans retries it here, in the transaction that integrated the
+// character, so that no reader ever sees the character.
+//
+// Runs inside the transaction, which holds the store's write lock.
+func (tr *Transaction) applyUpdate(structs []updateItem, deletes []deleteSpan) {
+	tr.integrateStructs(structs)
+	tr.applyDeleteSpans(deletes)
+}
+
+// integrateStructs integrates a decoded batch of insert structs, in any order
+// and under no causal-closure assumption, buffering what cannot integrate yet
+// (issue #40; Yjs v14.0.0-rc.18 integrateStructs, src/utils/encoding.js:97;
+// y-octo: the Doc::apply_update fixpoint over UpdateIterator and
 // DocStore.pending, document.rs / codec/update.rs). The `pending` local is the store's
 // pending buffer plus the new batch. A struct whose id is already integrated
 // is dropped (a re-delivery; y-octo's offset >= len case). A struct whose
@@ -228,13 +245,13 @@ func (tr *Transaction) integrateDecoded(ui updateItem) {
 //     struct);
 //   - the loop lives on the transaction rather than on Doc (yrs
 //     TransactionMut::apply_update, src/transaction.rs:820), so the verified
-//     core stays self-contained; Doc.ApplySyncUpdate (sync.go) is the
-//     transaction wrapper, which runs applyDeleteSpans after the loop, and
-//     Doc.ApplyEncodedUpdate (doc.go) the decode rind.
+//     core stays self-contained; applyUpdate runs it and then
+//     applyDeleteSpans, Doc.ApplySyncUpdate (sync.go) is the transaction
+//     wrapper, and Doc.ApplyEncodedUpdate (doc.go) the decode rind.
 //
 // Runs inside the transaction, which holds the store's write lock and records
 // every struct this call integrates.
-func (tr *Transaction) applyUpdate(structs []updateItem) {
+func (tr *Transaction) integrateStructs(structs []updateItem) {
 	s := tr.store
 	pending := s.pending
 	for i := 0; i < len(structs); i++ {
@@ -348,15 +365,23 @@ func (tr *Transaction) notify() {
 // the type observers, if anybody listens to 'update', write the transaction's
 // update and emit it when it has content; yrs 0.27.2 commit,
 // emit_update_v1, src/transaction.rs:1094). Nothing is read from the store when nobody
-// observes. Content here is the structs alone (Doc.ObserveUpdate): a
-// transaction that integrated nothing calls nobody. Each registration
-// encodes with its own encoder, where Yjs encodes once per event name.
+// observes. The update is the structs of the insert set followed by the
+// delete set, and it has content when either is not empty (Yjs v14.0.0-rc.18
+// writeUpdateMessageFromTransaction, src/utils/encoding-helpers.js:103-110;
+// yrs 0.27.2 encode_update, src/transaction.rs:625-629, writes the blocks
+// past the state vector the transaction began with instead of the insert
+// set, see insertedStructs, and emits when the delete set is not empty or
+// the state vector moved, emit_update_v1, src/store.rs:587): a transaction
+// that integrated nothing and deleted nothing calls nobody. Each
+// registration encodes with its own encoder, where Yjs encodes once per
+// event name.
 func (tr *Transaction) notifyUpdate() {
 	if len(tr.store.updateObservers) == 0 {
 		return
 	}
 	structs := tr.insertedStructs()
-	if len(structs) == 0 {
+	deletes := tr.deleteSet
+	if len(structs) == 0 && len(deletes) == 0 {
 		return
 	}
 	// The registrations are read here, at the emit, as Yjs's emit reads its
@@ -364,7 +389,7 @@ func (tr *Transaction) notifyUpdate() {
 	observers := tr.store.updateObservers
 	for i := 0; i < len(observers); i++ {
 		observer := observers[i]
-		observer.callback(observer.encode(structs), tr.origin)
+		observer.callback(observer.encode(structs, deletes), tr.origin)
 	}
 }
 

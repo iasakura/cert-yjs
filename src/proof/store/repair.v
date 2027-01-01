@@ -158,8 +158,8 @@ Qed.
     itself (the hit branch reads it off the authority, the miss branch
     inserts it, [ghost_map_insert_persist]) and grows the item-set
     authority by the fresh empty root ([auth_gmap_gset_grow_snap]). An
-    empty type holds no run, so the delete set's tombstone clause
-    transports over a permutation of the runs
+    empty type holds no run, so the match of the deleted bits with
+    the delete set transports over a permutation of the runs
     ([all_runs_insert_empty]). [wp_store__getOrCreateYType_state] above
     stays as the second spec for [store.repair]'s own proof, which calls
     it while the pool is mid-surgery, where this form cannot apply; the
@@ -190,7 +190,7 @@ Proof using Type*.
     iSplitL; last (iSplitR; [iFrame "Hbindname" | iPureIntro; exact Hlc0]).
     rewrite /own_store /own_store_core /=.
     iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-    iPureIntro. exact Hds_tomb.
+    iPureIntro. exact Hds_matches.
   - (* miss: register the fresh empty root in both authorities *)
     set (p' := <[q := MkTypeModel []]> p).
     set (bind' := <[nm := q]> bind).
@@ -217,14 +217,14 @@ Proof using Type*.
     iMod (auth_gmap_gset_grow_snap γs.(sn_seq) _ _ Hdomf Hgrowf with "Hseq")
       as "[Hseq #Hsnap]".
     have Hperm : all_runs p' ≡ₚ all_runs p := all_runs_insert_empty p q [] Hfresh.
-    have Hds_tomb' : delete_set_tombstoned ds (all_runs p')
-      := delete_set_tombstoned_perm ds (all_runs p) (all_runs p') Hperm Hds_tomb.
+    have Hds_matches' : delete_set_matches ds ∅ (all_runs p')
+      := delete_set_matches_perm ds (all_runs p) (all_runs p') Hperm Hds_matches.
     iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
     iModIntro. iApply ("HΦ" $! q p' (<[q := []]> locs) bind').
     iSplitL; last (iSplitR; [iFrame "Hbindname" | iPureIntro; exact Hlc0]).
     rewrite /own_store /own_store_core /= Hfmap'.
     iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds' Hdelete_set_auth Hstate_agree Hstate".
-    iPureIntro. exact Hds_tomb'.
+    iPureIntro. exact Hds_matches'.
 Qed.
 
 (* ----- the general repair (issue #28 stage D2b) ---------------------------
@@ -1024,7 +1024,7 @@ Qed.
     origin [if]s are skipped, and the parent branch registers a fresh empty
     type through [getOrCreateYType]'s miss path; the item comes back linked
     to null/null under the fresh type [q]. A second spec of [store.repair]
-    ([transaction/applyUpdate]'s unbound-parent branch,
+    ([transaction/integrateStructs]' unbound-parent branch,
     [wp_Transaction__integrateDecoded_unbound], uses it): it cannot be
     derived from [wp_store__repair_state], whose [pool_repair_parent] premise
     requires the wire parent name to be bound already, while here [nm] is
@@ -1082,8 +1082,8 @@ Qed.
 (** [store.repair], the public form (issue #219): the store taken and
     returned whole ([own_store]). The at most two splits inside preserve
     every type's document ([pool_after_repair]), so the item-set
-    authority does not move ([pool_item_sets_eq]) and the delete set's
-    tombstone clause transports along [live_refine]; the registry is
+    authority does not move ([pool_item_sets_eq]) and the deleted
+    bits still match the delete set (live chars refine and no bit moves); the registry is
     untouched (the wire parent name is bound already,
     [pool_repair_parent]). [wp_store__repair_state] above stays as the
     second spec for the private update path ([transaction.integrateDecoded]
@@ -1121,8 +1121,8 @@ Proof using Type*.
   have Hrep0 := Hrep.
   destruct Hrep as (Hpres & Hdom & _ & _ & Hlr).
   have Hfmap := pool_item_sets_eq p p' Hpres Hdom.
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs p')
-    := delete_set_tombstoned_refine ds p p' Hlr Hds_tomb.
+  have Hds_matches' : delete_set_matches ds ∅ (all_runs p')
+    := delete_set_matches_refine ds p p' Hlr Htomb Hds_matches.
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro.
   iApply ("HΦ" $! leftNode rightNode p' locs').
@@ -1130,7 +1130,7 @@ Proof using Type*.
   iSplitL; last (iPureIntro; split_and!; [exact Hrep0 | exact Hsplit | exact Htomb]).
   rewrite /own_store /own_store_core /= Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 (** [store.repair], the public creation form (issue #219): the unbound
@@ -1196,15 +1196,15 @@ Proof using Type*.
   iMod (auth_gmap_gset_grow_snap γs.(sn_seq) _ _ Hdomf Hgrowf with "Hseq")
     as "[Hseq #Hsnap]".
   have Hperm : all_runs p' ≡ₚ all_runs p := all_runs_insert_empty p q [] Hfresh.
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs p')
-    := delete_set_tombstoned_perm ds (all_runs p) (all_runs p') Hperm Hds_tomb.
+  have Hds_matches' : delete_set_matches ds ∅ (all_runs p')
+    := delete_set_matches_perm ds (all_runs p) (all_runs p') Hperm Hds_matches.
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro. iApply ("HΦ" $! q).
   iFrame "Hlinked".
   iSplitL; last (iSplitR; [iFrame "Hbindname" | iPureIntro; exact Hfresh]).
   rewrite /own_store /own_store_core /= Hfmap'.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds' Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 (** [store.hasNode] / [store.depsArrived], the public forms (issue
@@ -1232,7 +1232,7 @@ Proof using Type*.
   iApply "HΦ".
   iSplitL; last (iPureIntro; exact Hfact).
   iFrame "Hstate Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-  iPureIntro. exact Hds_tomb.
+  iPureIntro. exact Hds_matches.
 Qed.
 
 Lemma wp_store__depsArrived (s : loc) (γs : store_names) (γh : history_names)
@@ -1251,7 +1251,7 @@ Proof using Type*.
   iIntros "Hstate".
   iApply "HΦ".
   iFrame "Hstate Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-  iPureIntro. exact Hds_tomb.
+  iPureIntro. exact Hds_matches.
 Qed.
 
 Lemma wire_pass_kept_le (pending : list (TId * IntegrateInput (A := A))) :

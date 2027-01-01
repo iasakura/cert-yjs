@@ -398,7 +398,7 @@ Lemma wp_Transaction__notify (tr s_loc : loc) (γs : store_names) (γh : history
     (deleted inserted tombstoned : gset YjsId) (changed : gset P) :
   {{{ is_pkg_init yjs ∗ own_transaction tr s_loc γs γh origin c h m pend deleted inserted tombstoned changed }}}
     tr @! (go.PointerType yjs.Transaction) @! "notify" #()
-  {{{ RET #(); own_transaction_notified tr s_loc γs γh origin c h m pend deleted inserted }}}.
+  {{{ RET #(); own_transaction_notified tr s_loc γs γh origin c h m pend deleted inserted tombstoned }}}.
 Proof.
   wp_start as "Htx".
   iDestruct "Htx" as (state0 ds0 m0 deleted0) "Htx". iNamed "Htx".
@@ -531,7 +531,7 @@ Proof.
     destruct (text_delta_transaction m deleted inserted tombstoned m0 deleted0 entry.1 Hstart Htombstoned_sub Harr) as [Hdeltaeq Hgrows].
     iEval (rewrite Hrm -Hdeltaeq) in "Hdelta".
     iAssert (own_store_data s_loc γs γh c h m pend deleted) with "[Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree]" as "Hstore".
-    { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hpendcert Hbinds". iPureIntro.
+    { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hbuffercert Hbinds". iPureIntro.
       split_and!; [exact Hclientc | exact Hpendroot | exact Hpendbnd | exact Hregmodel | exact Hhcoh | exact Hctr | exact Hacccoh | exact Hdeleted]. }
     iMod (own_store_data_text_snapshot with "Hbind_key Hstore") as "[Hstore #Hsnap]".
     wp_auto.
@@ -604,7 +604,7 @@ Proof.
   iApply "HΦ".
   iAssert (own_store_data s_loc γs γh c h m pend deleted)
     with "[Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree]" as "Hdata".
-  { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hpendcert Hbinds". iPureIntro.
+  { iExists client, k, pdel, locs, p, bind, acc. iFrame "Hstate Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Hclientpin Hbuffercert Hbinds". iPureIntro.
     split_and!; [exact Hclientc | exact Hpendroot | exact Hpendbnd | exact Hregmodel | exact Hhcoh | exact Hctr | exact Hacccoh | exact Hdeleted]. }
   iAssert (own_observers s_loc γs γh 1 m deleted)
     with "[Hobserversf Hobserversmap Hobserversauth Hregagree Hobservers Hupdate_observers]" as "Hobservers'".
@@ -618,10 +618,11 @@ Proof.
              Hpoolinv Hregcoh Hregmodel Hrecorded Hbound (Hregbind parent entry Hd)).
     rewrite -Hdoneall. exact Hnin. }
   iDestruct (own_store_data_split with "Hdata") as (state' ds') "(%Hface' & Hcore' & Hreplica_history')". destruct Hface' as [Hpend' Hdel'].
-  iExists state', ds', insert_sl.
+  iExists state', ds', insert_sl, delete_sl.
   iSplitR; first (iPureIntro; split; [exact Hpend' | exact Hdel']).
   iSplitL "Hcore' Hobservers'"; first iFrame "Hcore' Hobservers'".
-  iFrame "Hreplica_history' Horigin Hrecord_store Hinsertf Hinsert".
+  iFrame "Hreplica_history' Horigin Hrecord_store Hinsertf Hinsert Hdeletef Hdelete".
+  iPureIntro. exact Htombstoned_sub.
 Qed.
 
 End transaction_notify.

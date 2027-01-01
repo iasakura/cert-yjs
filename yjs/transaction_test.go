@@ -108,8 +108,7 @@ func TestTransactionRecordsRemoteBatch(t *testing.T) {
 	txtB := docB.GetOrCreateText("text")
 	otherB := docB.GetOrCreateText("other")
 	tr := newTransaction(&docB.store.store, NoOrigin)
-	tr.applyUpdate(structs)
-	tr.applyDeleteSpans(deletes)
+	tr.applyUpdate(structs, deletes)
 	if txtB.String() != "hello" || otherB.String() != "o" {
 		t.Fatalf("texts after apply: %q %q", txtB.String(), otherB.String())
 	}

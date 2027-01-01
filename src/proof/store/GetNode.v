@@ -75,7 +75,7 @@ Proof. move=> H. have Hlp : (0 <= Z.of_nat l)%Z by lia. clear -H Hlp. word. Qed.
    spec strictly refines the single-char one. *)
 
 (** [expand_input] / [expand_inputs] are defined UPSTREAM in [store/model]
-    (so [own_store_data]'s per-char [Hpendcert] can name them); this file only adds
+    (so [own_store_data]'s per-char [Hbuffercert] can name them); this file only adds
     their theory. *)
 
 (** Flattening a concatenation: [expand_inputs] distributes over [++]. *)
@@ -686,7 +686,7 @@ Proof using Type*.
   iApply "HΦ".
   iSplitL; last (iPureIntro; exact Hfact).
   iFrame "Hstate Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree".
-  iPureIntro. exact Hds_tomb.
+  iPureIntro. exact Hds_matches.
 Qed.
 
 End store_update.

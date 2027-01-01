@@ -337,10 +337,9 @@ Proof.
 Qed.
 
 (** [Transaction.deleteNode], the public form (issue #219): the store
-    taken and returned whole ([own_store]) beside the record. The flip
-    moves no authority and only strengthens the tombstone clause, so the
-    closure is the public store wrapper's, with the record stepped as in
-    the state form above. *)
+    taken and returned whole ([own_store]) beside the record. The flipped
+    run's ids join the store's delete set, as in the public store wrapper,
+    and the record steps as in the state form above. *)
 Lemma wp_Transaction__deleteNode (tr s : loc) (γs : store_names) (γh : history_names)
     (parent : loc) (ls : list loc) (tm : type_model) (k : nat) (lc : loc) (r : ItemRun)
     (state : store_state) (ds : gset YjsId) (m0 : DocModel) (deleted0 : gset YjsId)
@@ -354,7 +353,7 @@ Lemma wp_Transaction__deleteNode (tr s : loc) (γs : store_names) (γh : history
     tr @! (go.PointerType yjs.Transaction) @! "deleteNode" #lc
   {{{ RET #(); own_store s γs γh 1
         (state <| ss_pool := <[parent := MkTypeModel (<[k := flip_run r]> (tm_runs tm))]>
-                             (ss_pool state) |>) ds m0 deleted0 ∗
+                             (ss_pool state) |>) (ds ∪ char_ids (run_items r)) m0 deleted0 ∗
       own_transaction_changes tr s inserted
         (if run_deleted r then tombstoned else tombstoned ∪ char_ids (run_items r))
         (if run_deleted r then changed else changed ∪ {[parent]}) }}}.
@@ -380,15 +379,17 @@ Proof using Type*.
       do 2 f_equal. rewrite /tm' /tm_arr /=.
       exact (runs_flatten_flip_run (tm_runs tm) k r Hrk).
     - rewrite !lookup_fmap lookup_insert_ne //. }
-  have Hds_tomb' : delete_set_tombstoned ds (all_runs (<[parent := tm']> p))
-    := delete_set_tombstoned_flip ds p parent tm k r Hp Hrk Hds_tomb.
+  (* the flipped run's ids join the store's delete set *)
+  have Hds_matches' : delete_set_matches (ds ∪ char_ids (run_items r)) ∅ (all_runs (<[parent := tm']> p))
+    := delete_set_matches_flip ds p parent tm k r Hrpi0 Hp Hrk Hds_matches.
+  iMod (auth_gset_grow _ ds (char_ids (run_items r)) with "Hdelete_set_auth") as "[Hdelete_set_auth _]".
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro.
   iApply "HΦ".
   iFrame "Hchanges".
   rewrite /own_store /own_store_core /= Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 
@@ -397,8 +398,8 @@ Qed.
     [wp_store__Integrate], the item-set authority grows at the parent by
     the spliced run, and the live splice demands the one premise the
     store alone cannot supply, [input_char_ids input ## ds] (the replica
-    history's domain bound hands it to the callers: a fresh id is in no
-    model). Delegates to the state form, which does the splice and the
+    history's [delete_set_coh] hands it to a caller whose fresh id is in no
+    model and in no buffered deletion). Delegates to the state form, which does the splice and the
     record step. *)
 Lemma wp_Transaction__integrate (tr s parent parent_arg item_l : loc)
     (γs : store_names) (γh : history_names)
@@ -480,9 +481,9 @@ Proof using Type*.
     have Hinc : item_id y ∈ char_ids run.
     { rewrite /char_ids elem_of_list_to_set. apply list_elem_of_fmap. by exists y. }
     rewrite Hcids in Hinc. exact (Hdisj (item_id y) Hinc Hin). }
-  have Hds_tomb' := delete_set_tombstoned_snoc ds (all_runs p)
+  have Hds_matches' := delete_set_matches_snoc ds (all_runs p)
                       (all_runs (<[parent := MkTypeModel runs']> p)) (MkItemRun run false)
-                      Hperm2 Hfreshids Hds_tomb.
+                      Hperm2 eq_refl Hfreshids Hds_matches.
   iMod (state_frag_update γs _ with "Hstate_agree") as "Hstate_agree".
   iModIntro. iApply ("HΦ" $! runs' ls' run).
   iFrame "Hchanges".
@@ -490,7 +491,7 @@ Proof using Type*.
     [exact Hinv' | exists idx; split; [exact Hsp0 | exact Hls'eq] | exact Hden]).
   rewrite /own_store /own_store_core /= -Hfmap.
   iFrame "Hobservers Hclientpin Hseq HtypesAuth Hbinds Hdelete_set_auth Hstate_agree Hstate".
-  iPureIntro. exact Hds_tomb'.
+  iPureIntro. exact Hds_matches'.
 Qed.
 
 End transaction_wp.

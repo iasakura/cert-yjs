@@ -94,7 +94,7 @@ Proof.
   wp_start as "(Htext & Htx & Hcs)".
   (* the ghost updates at the exits happen after the last program step *)
   iApply wp_fupd.
-  iDestruct "Htext" as (tv text_store parent deleted_items) "Htext". iNamed "Htext".
+  iDestruct "Htext" as (tv text_store parent) "Htext". iNamed "Htext".
   iDestruct "His_store" as "#His_store".
   subst text_store.
   iDestruct "Htx" as (state0 ds0 m0 deleted0) "Htx". iNamed "Htx".
@@ -165,9 +165,9 @@ Proof.
     rewrite ?(right_id_L (∅ : gset YjsId) (∪)) ?(right_id_L (∅ : gset P) (∪)).
     iFrame "Hcs".
     iSplitL "Ht".
-    { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), deleted_items.
-      iFrame "Ht His_store His_hist Hbind Hfulllb Hdeleted_lb Hdeleted_items". iPureIntro. split_and!;
-        [reflexivity | reflexivity | exact Hdeleted_known | exact (yai_sorted _ Hinvarr0)
+    { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+      iFrame "Ht His_store His_hist Hbind Hfulllb Hdeleted_lb". iPureIntro. split_and!;
+        [reflexivity | reflexivity | exact (yai_sorted _ Hinvarr0)
         | exact Hmay_insert]. }
     iSplitL "Hchanges Hobservers Hruns Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Horigin".
     { iAssert (own_store_data s_loc γs γh (uint.nat client) h m pend deleted)
@@ -215,9 +215,9 @@ Proof.
     rewrite ?(right_id_L (∅ : gset YjsId) (∪)) ?(right_id_L (∅ : gset P) (∪)).
     iFrame "Hcs".
     iSplitL "Ht".
-    { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), deleted_items.
-      iFrame "Ht His_store His_hist Hbind Hfulllb Hdeleted_lb Hdeleted_items". iPureIntro. split_and!;
-        [reflexivity | reflexivity | exact Hdeleted_known | exact (yai_sorted _ Hinvarr0)
+    { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+      iFrame "Ht His_store His_hist Hbind Hfulllb Hdeleted_lb". iPureIntro. split_and!;
+        [reflexivity | reflexivity | exact (yai_sorted _ Hinvarr0)
         | exact Hmay_insert]. }
     iSplitL "Hchanges Hobservers Hruns Hseq HtypesAuth Hhist Hacc Hdelete_set Hstate_agree Horigin".
     { iAssert (own_store_data s_loc γs γh (uint.nat client) h m pend deleted)
@@ -361,7 +361,7 @@ Proof.
     simpl in Hls'. rewrite Hl1 in Hls'. injection Hls' as <-. exact Hlen'. }
   (* the tombstone-set invariant follows the normalization: a split only
      refines the live cells (plan-delete-set.md section 3) *)
-  iDestruct (own_delete_set_refine γs m p0 p1 (proj1 (proj2 (proj2 Hlr1))) with "Hdelete_set") as "Hdelete_set".
+  iDestruct (own_delete_set_refine γs m p0 p1 _ (proj1 (proj2 (proj2 Hlr1))) Htomb1 with "Hdelete_set") as "Hdelete_set".
   (* [client := s.client] *)
   iDestruct (own_store_state_client_acc with "Hruns") as "[Hclient Hclientback]".
   iEval (simpl) in "Hclient".
@@ -484,7 +484,7 @@ Proof.
     "Hchanges" ∷ own_transaction_changes tr s_loc (inserted ∪ char_ids ins) tombstoned
                    (changed_locs ∪ (if decide (ins = []) then ∅ else {[tv.(yjs.Text.inner')]})) ∗
     "Htrp" ∷ tr_ptr ↦ tr ∗
-    "Hdelete_set" ∷ own_delete_set γs m (all_runs pj) ∗
+    "Hdelete_set" ∷ own_delete_set γs m (all_runs pj) (delete_batch_ids pdel) true ∗
     "Hseq" ∷ own γs.(sn_seq) (● ((λ tm : type_model, (list_to_set (tm_arr tm) : gset (YjsItem A))) <$> p0) : authR (gmapUR loc (gsetUR (YjsItem A)))) ∗
     "HtypesAuth" ∷ ghost_map_auth γs.(sn_types) 1 bind ∗
     "Hrightp" ∷ right_ptr ↦ loc_at lsj (Z.of_nat (p1i + j)) ∗
@@ -832,6 +832,12 @@ Proof.
         destruct (Hbindtypes name' p' Hbind') as [ts' Hts'].
         rewrite (Hmtypes name' p' ts' Hbind' Hts') in Hx.
         have := (proj1 Hctr) p' ts' x Hts' Hx Hcx. lia. }
+    (* no buffered deletion waits for this id: the ones in the buffer are ids
+       of characters some replica inserted, and this one is not inserted yet *)
+    iDestruct "Hbuffercert" as "[_ Hwaitingcert]".
+    iMod (history_fresh_id_uncertified γh (uint.nat client) (uint.nat (W64 (uint.Z k + j))) hj
+            (<[RootId name := arr]> m) (delete_batch_ids pdel) ⊤ HmaskN Hhcohj Hboundj
+            with "His_hist Hwaitingcert Hhistj") as "[Hhistj %Hunbuffered]".
     iMod (history_broadcast γh (uint.nat client) (uint.nat (W64 (uint.Z k + j))) hj
             (<[RootId name := arr]> m) (RootId name) arr'
             input newItem ⊤ HmaskN Htoitem2 Hvalid Hmax2 eq_refl Hboundj Hsi2' Hhcohj
@@ -882,8 +888,9 @@ Proof.
       rewrite length_take_le; [done | rewrite Hlslj; exact Hnxb]. }
     (* the tombstone-set invariant across the splice: the pool grows by the
        one fresh LIVE cell, whose single char cannot be in the delete set
-       because the set only holds ids already in [m] and this id's clock sits
-       at the counter, above every same-client item of [m] *)
+       because the set only holds ids already in [m] or buffered: this id's
+       clock sits at the counter, above every same-client item of [m], and no
+       buffered deletion names it ([Hunbuffered]) *)
     have Hac_ds : all_runs (<[tv.(yjs.Text.inner') := MkTypeModel runs']> pj)
                 ≡ₚ all_runs pj ++ [MkItemRun [newItem] false].
     { have Hsp : take (p1i + j)%nat runsj ++ MkItemRun [newItem] false :: drop (p1i + j)%nat runsj
@@ -895,11 +902,12 @@ Proof.
               (all_runs_lookup pj tv.(yjs.Text.inner') (MkTypeModel runsj) Hpj).
       cbn [tm_runs]. rewrite Hruns'eq Hsp -!app_assoc.
       apply Permutation_app_head. apply Permutation_app_comm. }
-    have Hfresh_ds : ∀ y, y ∈ run_items (MkItemRun [newItem] false) -> doc_model_has m (item_id y) = false.
+    have Hfresh_ds : ∀ y, y ∈ run_items (MkItemRun [newItem] false) ->
+        doc_model_has m (item_id y) = false ∧ item_id y ∉ delete_batch_ids pdel.
     { move=> y Hy.
       have Hyn : y = newItem.
       { move: Hy. simpl. move=> Hy'. by apply list_elem_of_singleton in Hy'. }
-      subst y.
+      subst y. split; last exact Hunbuffered.
       apply (pool_docm_has_registry_false bind p0 m (item_id newItem)
                Hmtypes Hmdom Hbindtypes).
       move=> q tq x Hq Hx Hid.
@@ -907,7 +915,7 @@ Proof.
         by rewrite Hid /newItem /in_id1 /=.
       have := (proj1 Hctr) q tq x Hq Hx Hxcl.
       rewrite Hid /newItem /in_id1 /=. rewrite Hclocknit. lia. }
-    iDestruct (own_delete_set_snoc γs m _ _ (MkItemRun [newItem] false) Hac_ds Hfresh_ds
+    iDestruct (own_delete_set_snoc γs m _ _ (MkItemRun [newItem] false) _ Hac_ds eq_refl Hfresh_ds
                  with "Hdelete_set") as "Hdelete_set".
     (* the record after this char: the run so far plus this char, and this
        text marked (whether or not it already was) *)
@@ -1064,9 +1072,9 @@ Proof.
   iDestruct (is_history_lb_prefix with "Hhistj Hlb_h") as %Hpref_hj.
   have Hacccoh' : accepted_coh acc hj pend.
   { eapply accepted_coh_hist_grow; [exact Hacccoh | exact (delivered_ids_prefix _ _ Hpref_hj)]. }
-  (* the delete set's model-domain bound survives the insert: the type's list
+  (* the delete set's coherence with the model survives the insert: the type's list
      only grew (Hsubarr), so every id present before is still present *)
-  iDestruct (own_delete_set_insert γs m (all_runs pj) (RootId name) arr with "Hdelete_set") as "Hdelete_set".
+  iDestruct (own_delete_set_insert γs m (all_runs pj) _ (RootId name) arr with "Hdelete_set") as "Hdelete_set".
   { move=> x Hx.
     rewrite Hmt in Hx.
     have Hxg : x ∈ (list_to_set arr : gset (YjsItem A)).
@@ -1179,9 +1187,9 @@ Proof.
   iApply ("HΦ" $! arr ins hj (<[RootId name := arr]> m) (uint.nat k) originLeft originRight).
   iFrame "Hcs".
   iSplitL "Hfrag Ht".
-  { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner'), deleted_items.
-    iFrame "Ht His_store His_hist Hbind Hfrag Hdeleted_lb Hdeleted_items". iPureIntro. split_and!;
-      [reflexivity | reflexivity | exact Hdeleted_known | exact (yai_sorted _ Hinvj)
+  { iExists tv, tv.(yjs.Text.store'), tv.(yjs.Text.inner').
+    iFrame "Ht His_store His_hist Hbind Hfrag Hdeleted_lb". iPureIntro. split_and!;
+      [reflexivity | reflexivity | exact (yai_sorted _ Hinvj)
       | exact Hmay_insert]. }
   (* the transaction after the insert: the record's meaning at the grown
      model, this text now among the changed types (unless the run is empty) *)

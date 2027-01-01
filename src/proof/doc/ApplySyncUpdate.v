@@ -56,44 +56,42 @@ Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries
 
 
 (** [Doc.ApplySyncUpdate]: the receiving half of the Yjs sync protocol
-    (Step2/Update) over the REAL document. It takes the write lock and runs the
-    proven conflict-resolving integrate loop ([store.applyUpdate]) on the
-    actual store, so the replica's history genuinely advances by the batch. The
-    change is reported as the persistent history-prefix certificate
-    [is_history_lb γh c (h ++ deliver_ev <$> expand_inputs applied)]: the
-    document's delivered fragment now contains exactly the applied (drained)
-    per-char ops. Crucially, every input is handed a persistent receipt
-    [is_accepted γs (in_id x.2)]: the store invariant ties the grow-only
-    accepted-id set to [delivered_ids h ∪ pending ids] and every store op
-    preserves that tie, so an accepted id is FOREVER delivered-or-buffered,
-    never silently dropped. This makes no-loss an ENFORCEABLE guarantee: a
-    discarding implementation, which delivers and buffers nothing, could not
-    mint these fragments (unlike a bare existential over the internal [rest],
-    which any implementation can satisfy vacuously). Interference means we
-    still cannot pin down WHICH of delivered/buffered a given input takes (the
-    receipt is at the id level); [own_store_accepted_sound] recovers, under the
-    lock, that an accepted id is currently one or the other.
+    (Step2/Update) over the REAL document. It takes the write lock and applies
+    the update, its structs and its delete set, to the actual store in one
+    transaction ([Transaction.applyUpdate]). The caller owes the structs'
+    well-formedness ([update_wf]) and the certificates of both parts
+    ([is_update_certified]). There is NO causal-closure or freshness premise:
+    the pending buffer plus the batch drain to the fixpoint of the structs'
+    dependencies, so whatever history and model the replica is in (revealed
+    only under the lock), the structs that are ready are integrated and the
+    rest stay buffered.
 
-    Because the drain is TOTAL (issue #40: the pending buffer plus the batch
-    drain to the structural-dependency fixpoint, in ANY order), there is NO
-    causal-closure / [batch_ok] / freshness receiver obligation: whatever
-    coherent history and model the replica is in (revealed only under the lock),
-    the certified structs that are ready get delivered and the rest stay
-    buffered. The only side condition is the honest [2^64] no-wrap seam on the
-    inputs (per char: [clock + length(content) < 2^64]). Everything else (the
-    per-char op certificates over [expand_inputs inputs] and the root witnesses)
-    is supplied up front and is [h]-independent.
+    What it says of the structs:
+    - The replica's history advances: the persistent lower bound
+      [is_history_lb γh c (h ++ deliver_ev <$> expand_inputs applied)] says
+      that the replica delivered exactly the per-char operations of the
+      structs it integrated, [applied].
+    - No struct is lost: every input gets the persistent receipt
+      [is_accepted γs (in_id x.2)]. The store ties the grow-only set of
+      accepted ids to the ids delivered or buffered, so an accepted id is
+      FOREVER one or the other. An implementation that discards a struct
+      could not mint its receipt. The receipt does not say which of the two
+      it is, because the pending buffer moves under interference;
+      [own_store_accepted_sound] recovers it under the lock.
+    - The integrated structs are content (issue #125): [is_applied_certs]
+      bounds each root's grow-only item set from below and names the item of
+      every applied operation in it, so every later read
+      ([wp_Text__Len] / [wp_Text__CodeUnits], via the history certificate)
+      has these items. A buffered struct is covered only by its receipt: it
+      reaches no root's content until its dependencies arrive.
 
-    The CONTENT receipts (issue #125): [is_applied_root_lb] bounds each
-    applied root's grow-only item set from below by its post-apply model
-    list [doc_model_get m' _], and the pure companion names which items sit
-    in that bound, one item per applied per-char op, carrying the op's id
-    ([ValidReplay_input_mem]). A concurrent reader intersects the bound with
-    its snapshot ([wp_Text__Len] / [wp_Text__CodeUnits], via the history
-    certificate below), so the applied portion
-    of the batch is guaranteed VISIBLE-as-items to every later read. The
-    buffered portion is covered only by [is_accepted] (delivered-or-buffered):
-    it reaches no root's content until its dependencies arrive. *)
+    What it says of the delete set (issue #133): [is_applied_certs] holds
+    [is_delete_set_lb γs deleted], a lower bound of the store's grow-only
+    delete set. Handed to a text ([is_Text_learn_deleted]), it says that no
+    read shows a character with an id in [deleted], from now on: a
+    character that was here is tombstoned by this very transaction, and one
+    that has not arrived is tombstoned by the transaction that integrates
+    it. *)
 Lemma wp_Doc__ApplySyncUpdate (dv s_loc : loc) (γs : store_names) (γh : history_names)
     (may_insert : go_string -> w16 -> Prop)
     (c : ClientId) (sl sldel : slice.t) (dq dqd : dfrac)
@@ -105,51 +103,41 @@ Lemma wp_Doc__ApplySyncUpdate (dv s_loc : loc) (γs : store_names) (γh : histor
       is_store_client γs c ∗
       own_update_structs sl dq inputs ∗
       own_delete_ids sldel dqd deleted ∗
-      is_pending_certified γh (expand_inputs inputs) }}}
+      is_update_certified γh (expand_inputs inputs) deleted }}}
     dv @! (go.PointerType yjs.Doc) @! "ApplySyncUpdate" #sl #sldel #origin
   {{{ (h : list Ev) (applied : list (TId * IntegrateInput (A := A))) (m' : DocModel), RET #();
       own_update_structs sl dq inputs ∗
       own_delete_ids sldel dqd deleted ∗
       is_history_lb γh c (h ++ (deliver_ev <$> expand_inputs applied)) ∗
       ([∗ list] x ∈ inputs, is_accepted γs (in_id x.2)) ∗
-      is_applied_certs γs applied m' }}}.
+      is_applied_certs γs applied deleted m' }}}.
 Proof.
   move=> Hwf Hanything.
-  wp_start as "(#His_doc & #Hishist & #Hpin & Hupd & Hdel & #Hcerts)".
-  (* open the pure model: the wire records live only inside this proof *)
-  iDestruct "Hdel" as (spans) "[Hspans %Hdeleted]".
+  wp_start as "(#His_doc & #Hishist & #Hpin & Hupd & Hdel & #Hcertified)".
   iNamed "His_doc". subst s_loc. wp_auto.
   (* the batch is one transaction: the structs, then the delete spans *)
   wp_apply (wp_transact dvv.(yjs.Doc.store') γs γh origin _
               (λ c0 h' m' pend' tombs',
                  ∃ (h : list Ev) (applied : list (TId * IntegrateInput (A := A))) (m'' : DocModel),
                    ⌜c0 = c⌝ ∗
-                   own_update_structs sl dq inputs ∗ own_delete_spans sldel dqd spans ∗
+                   own_update_structs sl dq inputs ∗ own_delete_ids sldel dqd deleted ∗
                    is_history_lb γh c (h ++ (deliver_ev <$> expand_inputs applied)) ∗
                    ([∗ list] x ∈ inputs, is_accepted γs (in_id x.2)) ∗
-                   is_applied_certs γs applied m'')%I
-              with "[$His_store Hupd Hspans structs deletes]").
+                   is_applied_certs γs applied deleted m'')%I
+              with "[$His_store Hupd Hdel structs deletes]").
   { rewrite /closure_runs_transaction.
     iIntros (tr c0 h m pend tombs Ψ) "Htx HΨ".
     wp_auto.
     (* the client pin identifies the transaction's client with the caller's *)
     iDestruct (own_transaction_client_pin with "Htx") as "[Htx #Hpin0]".
     iDestruct (is_store_client_agree with "Hpin0 Hpin") as %->.
-    (* run the total certificate-based applyUpdate on the real store: no
-       causal-closure obligation; the pending plus the batch drain to the
-       structural fixpoint, delivering only the applied structs (per char) *)
-    wp_apply (wp_Transaction__applyUpdate tr _ sl dq γs γh origin c h m pend inputs tombs ∅ ∅ ∅ Hwf
-                with "[$Hishist $Htx $Hupd $Hcerts]").
-    iIntros (applied rest m' changed') "(Hupd & Htx & %Hdrain & %Hvr & %Hnoloss & #Happlied & %Hcsub)".
+    wp_apply (wp_Transaction__applyUpdate tr _ sl sldel dq dqd γs γh origin c h m pend inputs tombs ∅ ∅ deleted ∅ Hwf
+                with "[$Hishist $Htx $Hupd $Hdel $Hcertified]").
+    iIntros (applied rest m' tombs' tombstoned' changed')
+      "(Hupd & Hdel & Htx & %Hdrain & %Hnoloss & %Hpass & %Hcsub & #Happlied)".
     (* the delivery receipt: the transaction's history is now the grown one,
        so its lower bound certificate is a projection *)
     iDestruct (own_transaction_history_lb with "Htx") as "[Htx #Hlb]".
-    wp_auto.
-    (* the delete spans, second: a span may target a struct that just arrived
-       in this very batch. Deletes are model no-ops, so the model, history and
-       pending buffer come back unchanged; the tombstone state grows. *)
-    wp_apply (wp_Transaction__applyDeleteSpans with "[$Htx $Hspans]").
-    iIntros (tombs' tombstoned' changed'') "(Htx & Hspans & %Hpass & %Hcsub2)".
     (* mint the ENFORCEABLE no-loss receipts: every input's id is accepted, hence
        (by the store invariant) forever delivered-or-buffered; a discarding
        implementation could not produce these fragments *)
@@ -158,18 +146,17 @@ Proof.
             with "Htx") as "[Htx #Haccepts]".
     wp_auto.
     iApply ("HΨ" $! (h ++ (deliver_ev <$> expand_inputs applied)) m' rest tombs'
-              (∅ ∪ inputs_char_ids applied) tombstoned' changed'').
+              (∅ ∪ inputs_char_ids applied) tombstoned' changed').
     iFrame "Htx".
     iSplitR.
     { (* this origin may insert anything *)
       iPureIntro. move=> root item _. apply Forall_forall => unit _.
       rewrite Hmay_insert. exact (Hanything unit). }
-    iExists h, applied, m'. iFrame "Hupd Hspans Hlb Haccepts Happlied". done. }
+    iExists h, applied, m'. iFrame "Hupd Hdel Hlb Haccepts Happlied". done. }
   iIntros "HQ". iDestruct "HQ" as (c0 h' m' pend' tombs') "HQ".
-  iDestruct "HQ" as (h applied m'') "(-> & Hupd & Hspans & #Hlb & #Haccepts & #Happlied)".
+  iDestruct "HQ" as (h applied m'') "(-> & Hupd & Hdel & #Hlb & #Haccepts & #Happlied)".
   wp_auto.
-  iApply ("HΦ" $! h applied m''). iFrame "Hupd Hlb Haccepts Happlied".
-  iExists spans. by iFrame "Hspans".
+  iApply ("HΦ" $! h applied m''). by iFrame "Hupd Hdel Hlb Haccepts Happlied".
 Qed.
 
 End doc_ApplySyncUpdate.

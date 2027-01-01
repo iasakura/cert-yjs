@@ -102,8 +102,8 @@ Context {observers_agree_inG : inG Σ (dfrac_agreeR (leibnizO registered_entries
 
 (** The abstract codec the deployment runs under (see
     certified_update_message.v). *)
-Context (decode : list u8 -> option (list Input)).
-Context (encode : list Input -> list u8).
+Context (decode : list u8 -> option (list Input * gset YjsId)).
+Context (encode : list Input -> gset YjsId -> list u8).
 
 (* ===== definitions ======================================================== *)
 
@@ -218,7 +218,7 @@ Proof.
   iNamed "Hclient". destruct Hdeploy as [Hprot Htrace].
   wp_auto.
   wp_apply (wp_Text__Snapshot _ γs γh _ client_id _ [] ∅ [] with "[$Htext $Hpin $Hhistory_lb $Hrcap]").
-  iIntros (chars_sl model) "(_ & Hrcap & Hchars & %Hsnap & Hstate & %Hexcl)".
+  iIntros (chars_sl model) "(_ & Hrcap & Hchars & %Hsnap & Hstate & _)".
   wp_auto.
   wp_apply (wp_EncodeReport _ chars_sl (DfracOwn 1) model with "[$Hchars]").
   iIntros (report_sl) "[Hchars Hreport]".
@@ -243,16 +243,16 @@ Qed.
     ([is_certified_update_message_encode]). *)
 Lemma wp_Client__sendUpdate (client_loc : loc) (γs : store_names) (γh : history_names)
     (client_id : ClientId) (send_channel receive_channel : chan_id) (name : go_string)
-    (update_slice : slice.t) (structs : list Input) (origin : go_string) :
+    (update_slice : slice.t) (structs : list Input) (deleted : gset YjsId) (origin : go_string) :
   {{{ is_pkg_init wsclient ∗
       is_Client client_loc γs γh client_id send_channel receive_channel name ∗
-      own_emitted_update client_may_insert γh encode update_slice structs origin }}}
+      own_emitted_update client_may_insert γh encode update_slice structs deleted origin }}}
     client_loc @! (go.PointerType wsclient.Client) @! "sendUpdate" #update_slice #origin
   {{{ RET #(); True }}}.
 Proof.
   wp_start as "(#Hclient & Hemitted)".
   iNamed "Hemitted". iRename "Hupdate_certified" into "Hcertified".
-  rename Hupdate_units into Hunits.
+  rename Hupdate_units into Hunits. rename Hupdate_wf into Hwf.
   iNamed "Hclient". iDestruct "Hcodec_pair" as (encoder) "Hcodec_pair". iNamed "Hcodec_pair".
   destruct Hdeploy as [Hprot Htrace].
   wp_auto.
@@ -264,7 +264,7 @@ Proof.
   { move=> struct Hstruct unit Hunit.
     destruct (proj1 (Forall_forall _ _) (Hunits struct Hstruct) unit Hunit) as [Horigin | Hnot];
       [by destruct (Hlocal Horigin) | exact Hnot]. }
-  iDestruct (is_certified_update_message_encode decode encode γh structs Hroundtrip Hfree with "Hcertified")
+  iDestruct (is_certified_update_message_encode decode encode γh structs deleted Hroundtrip Hfree Hwf with "Hcertified")
     as "#Hyprot".
   wp_auto.
   wp_apply (wp_Mutex__Lock with "[$Hsend_lock]"). iIntros "[Hlocked Hcursor]".
@@ -317,7 +317,7 @@ Proof.
     wp_apply (wp_Doc__ApplyEncodedUpdate decode _ s_loc γs γh client_may_insert client_id _ data_slice
                 (DfracOwn 1) data provider_origin ltac:(move=> unit; by left)
                with "[$Hdoc $His_history $Hpin $Hcodec $Hdata $Hyprot]").
-    iIntros (h inputs applied m') "(Hdata & %Hdecoded & #Hgrown & #Haccepts & #Happlied)".
+    iIntros (h inputs applied deleted m') "(Hdata & %Hdecoded & #Hgrown & #Haccepts & #Happlied)".
     wp_auto.
     wp_apply (wp_Client__Report with "[$Hclient $Hrcap]").
     iIntros "Hrcap".
@@ -387,7 +387,7 @@ Proof.
   wp_apply (wp_Doc__ObserveUpdate _ s_loc γs γh client_may_insert encode
               with "[$Hdoc $His_history $Hencoder]").
   { rewrite /is_update_callback.
-    iIntros (update_slice structs origin Φ') "!> Hemitted HΦ'".
+    iIntros (update_slice structs deleted origin Φ') "!> Hemitted HΦ'".
     wp_auto.
     wp_apply (wp_Client__sendUpdate with "[$Hclient $Hemitted]").
     by iApply "HΦ'". }

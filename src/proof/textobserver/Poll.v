@@ -4,7 +4,7 @@
     [text_delta observed current] does, rebuilds the token for the current
     snapshot and re-mints the certificates that carry
     [snapshot_grows_to current] to the next poll. The postcondition is the
-    read API's ([text_snapshot], [history_reflected], [visible_excludes],
+    read API's ([text_snapshot], [history_reflected], [is_text_deletions],
     all about [current]) plus the two observer facts: the returned slice
     denotes [text_delta observed current], and
     [snapshot_grows_to observed current]. *)
@@ -149,28 +149,6 @@ Proof.
     split_and!; [rewrite lookup_fmap Hq // | rewrite elem_of_list_to_set; exact Hz | rewrite Hzid Hc //].
 Qed.
 
-(** The current snapshot's deleted ids are chars of the document, sitting in
-    tombstoned runs: what growing the delete set by them takes. *)
-#[local] Lemma current_deleted_ids_grow (m : DocModel) (bind : gmap P loc) (p : pool)
-    (parent : loc) (tm : type_model) :
-  pool_registry_coh bind p -> pool_registry_models m bind p ->
-  p !! parent = Some tm ->
-  (∀ i, i ∈ snapshot_deleted_ids (runs_model (tm_runs tm)) -> doc_model_has m i = true) ∧
-  ids_tombstoned (snapshot_deleted_ids (runs_model (tm_runs tm))) (all_runs p).
-Proof.
-  move=> Hreg Hregmodel Hp. split.
-  - move=> i Hi. apply elem_of_snapshot_deleted_ids in Hi as (x & Hx & <-).
-    apply (pool_has_doc_model_has m bind p _ Hreg Hregmodel).
-    exists parent, tm, x. split_and!; [exact Hp | | reflexivity].
-    rewrite /tm_arr -runs_model_fst. exact (elem_of_snapshot_fst _ _ _ Hx).
-  - move=> i Hi. apply elem_of_snapshot_deleted_ids in Hi as (x & Hx & <-).
-    destruct (runs_model_elem_of _ _ _ Hx) as (r & Hr & Hxr & Hdel).
-    exists r. split_and!.
-    + apply elem_of_all_runs. exists parent, tm. split; [exact Hp | exact Hr].
-    + symmetry. exact Hdel.
-    + rewrite /char_ids elem_of_list_to_set list_elem_of_fmap. exists x. split; [reflexivity | exact Hxr].
-Qed.
-
 Lemma wp_TextObserver__Poll (obs t : loc) (γs : store_names) (γh : history_names)
     (may_insert : go_string -> w16 -> Prop)
     (c : ClientId) (name : P) (L : list (YjsItem A)) (deleted_ids : gset YjsId)
@@ -183,12 +161,12 @@ Lemma wp_TextObserver__Poll (obs t : loc) (γs : store_names) (γh : history_nam
       own_delta sl (DfracOwn 1) (text_delta observed current) ∗
       ⌜snapshot_grows_to observed current⌝ ∗
       ⌜text_snapshot L current⌝ ∗ ⌜history_reflected h0 name current⌝ ∗
-      ⌜visible_excludes deleted_ids current⌝ }}}.
+      is_text_deletions γs deleted_ids current }}}.
 Proof.
   wp_start as "(Hobs & #Htext & #Hpin & #Hlb)".
   iNamed "Hobs".
-  iDestruct "Htext" as (tv' s_loc' parent' deleted_items)
-    "(#Ht' & %Hstore' & %Hinner' & #His_store' & #His_hist & #Hbind' & #His_lb & #Hdeleted_lb' & #Hdeleted_items & %Hdeleted_known & %HsortedL & %Hmay_insert)".
+  iDestruct "Htext" as (tv' s_loc' parent')
+    "(#Ht' & %Hstore' & %Hinner' & #His_store' & #His_hist & #Hbind' & #His_lb & #Hdeleted_lb' & %HsortedL & %Hmay_insert)".
   iCombine "Ht Ht'" gives %Heqtv. subst tv'.
   subst s_loc' parent'.
   wp_auto.
@@ -225,7 +203,7 @@ Proof.
   iDestruct (auth_gset_frag_sub with "Hdelete_set_auth Hdeleted_lb'") as %Hdelsub'.
   have Harr : YjsArrInvariant (tm_arr tm) := Harrinv _ _ Htmp.
   have Hgrows : snapshot_grows_to observed (runs_model (tm_runs tm))
-    := observed_grows_to observed pool_items p _ tm delete_set Hpoolinv Htmp Harr Hsorted Hincl Hthis Hbelow Hdelsub Hdelete_set_tomb.
+    := observed_grows_to observed pool_items p _ tm delete_set Hpoolinv Htmp Harr Hsorted Hincl Hthis Hbelow Hdelsub (delete_set_matches_tombstoned _ _ Hdelete_set_matches).
   have [ls Hls] : is_Some (locs !! tv.(yjs.Text.inner')).
   { apply elem_of_dom. rewrite Hdom. apply elem_of_dom. eauto. }
   simpl in Hreg, Hpoolinv, Harrinv, Hcontig, Hdom, Hlens.
@@ -541,11 +519,16 @@ Proof.
     have HMsub : ∀ (q : loc) (S1 S2 : gset (YjsItem A)), M !! q = Some S1 -> M !! q = Some S2 -> S1 ⊆ S2.
     { move=> q S1 S2 H1 H2. rewrite H1 in H2. injection H2 as <-. done. }
     iMod (auth_gmap_gset_grow_snap γs.(sn_seq) M M (reflexivity _) HMsub with "Hseq") as "[Hseq #Hitems_new]".
-    iAssert (own_delete_set γs m (all_runs p)) with "[Hdelete_set_auth]" as "Hdelete_set".
+    iMod (auth_gset_frag_alloc _ _ delete_set delete_set with "Hdelete_set_auth")
+      as "[Hdelete_set_auth #Hdelete_set_lb]"; first done.
+    iAssert (is_text_deletions γs deleted_ids (runs_model tm.(tm_runs))) as "#Hdeletions".
+    { iExists delete_set. iFrame "Hdelete_set_lb". iPureIntro.
+      split; [exact Hdelsub' | exact (delete_set_matches_tags delete_set p _ tm Htmp Hdelete_set_matches)]. }
+    iDestruct (is_text_deletions_deleted_ids with "Hdeletions") as "#Hdellb_new".
+    iAssert (own_delete_set γs m (all_runs p) (delete_batch_ids pdel) true)
+      with "[Hdelete_set_auth]" as "Hdelete_set".
     { iExists delete_set. iFrame "Hdelete_set_auth". iPureIntro.
-      split; [exact Hdelete_set_dom | exact Hdelete_set_tomb]. }
-    destruct (current_deleted_ids_grow m bind p _ tm Hreg Hregmodel Htmp) as [Hdom_cur Htomb_cur].
-    iMod (own_delete_set_grow γs m p (snapshot_deleted_ids (runs_model tm.(tm_runs))) Hpoolinv Hdom_cur Htomb_cur with "Hdelete_set") as "[Hdelete_set #Hdellb_new]".
+      split; [exact Hdelete_set_coh | exact Hdelete_set_matches]. }
     (* the read API's facts about the current snapshot *)
     iDestruct (is_store_client_agree with "Hclientpin Hpin") as %Heqc. subst c.
     iDestruct (is_history_lb_prefix with "Hhist Hlb") as %Hpref.
@@ -562,11 +545,6 @@ Proof.
       destruct Hregmodel as [Hmtypes _].
       rewrite (Hmtypes name _ tm Hbindlk Htmp) in Hitmem.
       exists it. split; [exact Hitid | rewrite runs_model_fst; exact Hitmem]. }
-    have Hexcl : visible_excludes deleted_ids (runs_model tm.(tm_runs)).
-    { apply visible_excludes_of_bits => x b Hin Hid.
-      destruct (runs_model_elem_of _ _ _ Hin) as (r & Hr & Hx & ->).
-      have Hrall : r ∈ all_runs p by apply elem_of_all_runs; exists tv.(yjs.Text.inner'), tm.
-      exact (Hdelete_set_tomb r Hrall x Hx (Hdelsub' (item_id x) Hid)). }
     (* the store goes back whole, and the lock is released *)
     iDestruct ("Hclose" with "[Hparent Hdll]") as "Hstate".
     { iExists yt, tl. iFrame "Hparent Hdll". iPureIntro. exact Hlen. }
@@ -607,7 +585,8 @@ Proof.
       iApply ("HΦ" $! dsl (runs_model tm.(tm_runs))).
       iFrame "Hobs_new". iSplitL.
       { rewrite Htd Hdm /delta_drop_trailing_retain /=. iExists vs. iFrame "Hsl Hcap". rewrite Hvs. by iApply big_sepL2_nil. }
-      iPureIntro. split_and!; [exact Hgrows | exact Hsnap | exact Hhistref | exact Hexcl]. }
+      iSplitR; first (iPureIntro; exact Hgrows). iSplitR; first (iPureIntro; exact Hsnap).
+      iSplitR; first (iPureIntro; exact Hhistref). iExact "Hdeletions". }
     rewrite (bool_decide_eq_true_2 (sint.Z (W64 0) < sint.Z dsl.(slice.len))%Z); last word.
     destruct (lookup_lt_is_Some_2 vs (length vs - 1) ltac:(lia)) as [lastv Hlastv].
     destruct (lookup_lt_is_Some_2 dm (length vs - 1) ltac:(lia)) as [lastop Hlastop].
@@ -640,21 +619,24 @@ Proof.
         rewrite removelast_firstn_len -Hlenvs.
         replace (pred (length vs)) with (length vs - 1)%nat by lia.
         iApply (is_delta_ops_take with "Hdenote"). }
-      iPureIntro. split_and!; [exact Hgrows | exact Hsnap | exact Hhistref | exact Hexcl].
+      iSplitR; first (iPureIntro; exact Hgrows). iSplitR; first (iPureIntro; exact Hsnap).
+      iSplitR; first (iPureIntro; exact Hhistref). iExact "Hdeletions".
     + (* a trailing insert: kept *)
       rewrite Hk1 (bool_decide_eq_false_2 (W8 1 = W8 0)); last done.
       wp_auto.
       iApply ("HΦ" $! dsl (runs_model tm.(tm_runs))).
       iFrame "Hobs_new". iSplitL.
       { rewrite Htd /delta_drop_trailing_retain Hlastdm. iExists vs. iFrame "Hsl Hcap". iExact "Hdenote". }
-      iPureIntro. split_and!; [exact Hgrows | exact Hsnap | exact Hhistref | exact Hexcl].
+      iSplitR; first (iPureIntro; exact Hgrows). iSplitR; first (iPureIntro; exact Hsnap).
+      iSplitR; first (iPureIntro; exact Hhistref). iExact "Hdeletions".
     + (* a trailing delete: kept *)
       rewrite Hk1 (bool_decide_eq_false_2 (W8 2 = W8 0)); last done.
       wp_auto.
       iApply ("HΦ" $! dsl (runs_model tm.(tm_runs))).
       iFrame "Hobs_new". iSplitL.
       { rewrite Htd /delta_drop_trailing_retain Hlastdm. iExists vs. iFrame "Hsl Hcap". iExact "Hdenote". }
-      iPureIntro. split_and!; [exact Hgrows | exact Hsnap | exact Hhistref | exact Hexcl].
+      iSplitR; first (iPureIntro; exact Hgrows). iSplitR; first (iPureIntro; exact Hsnap).
+      iSplitR; first (iPureIntro; exact Hhistref). iExact "Hdeletions".
 Qed.
 
 End text_observer.

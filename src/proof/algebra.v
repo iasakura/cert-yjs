@@ -372,6 +372,15 @@ Proof.
   apply auth_both_dfrac_valid_discrete in Hv as (_ & Hincl & _). by apply gset_included.
 Qed.
 
+(** A SHARED authority also hands out a lower bound of what it already holds:
+    a reader learns that ids are in the delete set without the write share. *)
+Lemma auth_gset_frag_alloc (γ : gname) (dq : dfrac) (S T : gset YjsId) :
+  T ⊆ S -> own γ (●{dq} S : accUR) ==∗ own γ (●{dq} S : accUR) ∗ own γ (◯ T : accUR).
+Proof.
+  iIntros (Hsub) "Ha". rewrite -own_op. iApply (own_update with "Ha").
+  apply auth_update_dfrac_alloc; [apply _ | by apply gset_included].
+Qed.
+
 (** Grow the accepted set (adding [T]) and mint the matching whole-set
     fragment, out of which each [◯ {[i]}] projects. *)
 Lemma auth_gset_grow (γ : gname) (S T : gset YjsId) :

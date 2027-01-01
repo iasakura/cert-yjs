@@ -74,7 +74,7 @@ Lemma wp_Text__Insert (t : loc) (idx : w64) (cs : slice.t) (dq : dfrac) (units :
          is_op_cert γh (RootId name, OpInsert (input_of_item it))) }}}.
 Proof.
   wp_start as "(#Htext & Hcs & %Hunits)".
-  iPoseProof "Htext" as (tv text_store parent deleted_items) "Hhandle". iNamed "Hhandle".
+  iPoseProof "Htext" as (tv text_store parent) "Hhandle". iNamed "Hhandle".
   subst text_store.
   wp_auto.
   (* the one write, as one transaction: the closure runs [InsertIn] on the

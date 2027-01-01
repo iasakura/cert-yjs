@@ -1132,4 +1132,16 @@ Proof.
   split; move=> Hin; apply Hgen; [apply elem_of_union_l | apply elem_of_union_r]; exact Hin.
 Qed.
 
+(** The store's delete set tags every type's characters: the deleted bits a
+    walk of the type reads are membership in it. *)
+Lemma delete_set_matches_tags (delete_set : gset YjsId) (p : pool) (parent : loc) (tm : type_model) :
+  p !! parent = Some tm ->
+  delete_set_matches delete_set ∅ (all_runs p) ->
+  deleted_tags_match delete_set (runs_model (tm_runs tm)).
+Proof.
+  move=> Hp Hmatches x b Hin. destruct (runs_model_elem_of _ _ _ Hin) as (r & Hr & Hx & ->).
+  apply (delete_set_matches_bit _ (all_runs p) r x Hmatches); [| exact Hx].
+  apply elem_of_all_runs. by exists parent, tm.
+Qed.
+
 End store_value_cells.
